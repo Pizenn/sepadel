@@ -1,0 +1,732 @@
+import { Suspense } from "react";
+import { io } from "next/cache";
+import { notFound } from "next/navigation";
+import { EmptyState } from "@/components/app-shell";
+import { TournamentWorkspace } from "@/components/tournament-workspace";
+import { requireTournamentAccess } from "@/lib/auth/tournaments";
+import { getDemoStore } from "@/lib/demo/store";
+import { calculateStandings, createInitialScoreState, type MatchScoreState } from "@/lib/padel/scoring";
+import { buildBracketNodeMatches } from "@/lib/padel/bracket";
+import { TournamentBracketTree } from "@/components/tournament-bracket-tree";
+import { BracketGeneratorForm } from "@/components/bracket-generator-form";
+import {
+  deleteCourtAction,
+  deletePlayerAction,
+  deleteTeamAction,
+  deleteTournamentRefereeAction,
+  toggleCourtActiveAction,
+} from "@/app/actions/tournaments";
+import {
+  AddCourtForm,
+  AssignCourtRefereeForm,
+  AddPlayerForm,
+  AddRefereeForm,
+  AddTeamForm,
+  CreateRefereeAccountForm,
+  ScheduleMatchForm,
+} from "@/components/tournament-section-forms";
+import { MatchScoringConsole, type ScoringMatchItem } from "@/components/match-scoring-console";
+
+export const instant = false;
+
+const sectionKeys = ["players", "teams", "matches", "courts", "referees", "standings-bracket"] as const;
+type SectionKey = (typeof sectionKeys)[number];
+type Row = Record<string, string | number | boolean | null>;
+
+const sectionInfo: Record<SectionKey, { title: string; description: string }> = {
+  players: { title: "Players", description: "Kelola daftar pemain yang terdaftar di turnamen ini." },
+  teams: { title: "Teams", description: "Kelola pasangan/tim peserta dan kategori pertandingan." },
+  matches: { title: "Matches & Scoring", description: "Jadwalkan pertandingan dan input skor langsung." },
+  courts: { title: "Courts", description: "Konfigurasi lapangan, status aktif, dan penugasan wasit." },
+  referees: { title: "Referees", description: "Daftar wasit yang ditugaskan pada turnamen ini." },
+  "standings-bracket": { title: "Standings / Bracket", description: "Klasemen sementara dan ringkasan hasil babak gugur." },
+};
+
+export default function TournamentSectionPage({
+  params,
+}: {
+  params: Promise<{ id: string; section: string }>;
+}) {
+  return (
+    <Suspense fallback={<div className="workspace-loading" role="status">Memuat data turnamen…</div>}>
+      <TournamentSectionContent params={params} />
+    </Suspense>
+  );
+}
+
+async function TournamentSectionContent({
+  params,
+}: {
+  params: Promise<{ id: string; section: string }>;
+}) {
+  await io();
+  const { id, section } = await params;
+  if (!sectionKeys.includes(section as SectionKey)) notFound();
+  const sectionKey = section as SectionKey;
+  const { profile, tournament, supabase, isDemo } = await requireTournamentAccess(id);
+  const isSuperAdmin = profile.role === "super_admin";
+  const { title, description } = sectionInfo[sectionKey];
+
+  let rows: Row[] = [];
+  let errorText: string | null = null;
+let refereeOptions: { id: string; full_name: string }[] = [];
+let teamPlayerOptions: { id: string; full_name: string; category: string | null }[] = [];
+let courtReferees: { user_id: string; label: string }[] = [];
+let courtsWithBusyReferee = new Set<string>();
+
+  if (isDemo) {
+    const store = getDemoStore();
+    const tournamentCourts = store.courts.filter((c) => c.tournament_id === id);
+    const tournamentTeams = store.teams.filter((t) => t.tournament_id === id);
+    const tournamentReferees = store.tournamentUsers.filter(
+      (u) => u.tournament_id === id && u.role === "referee",
+    );
+    const assignedRefereeIds = new Set(tournamentReferees.map((referee) => referee.user_id));
+    refereeOptions = store.refereeAccounts
+      .filter((referee) => referee.is_active && !assignedRefereeIds.has(referee.id))
+      .map((referee) => ({ id: referee.id, full_name: referee.full_name }));
+
+    if (sectionKey === "players") {
+      const players = store.players.filter((p) => p.tournament_id === id);
+      return (
+        <TournamentWorkspace tournament={tournament} active={sectionKey}>
+          <div className="workspace-section-heading">
+            <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
+          </div>
+          <AddPlayerForm tournamentId={id} />
+          {players.length === 0 ? (
+            <EmptyState icon="▦" title="Belum ada pemain" description="Tambahkan pemain pertama untuk turnamen ini." />
+          ) : (
+            <div className="workspace-record-list">
+              {players.map((p) => (
+                <article className="workspace-record" key={p.id}>
+                  <div><b>{p.full_name}</b></div>
+                  <div className="record-actions">
+                    <span>Registered player</span>
+                    <form action={deletePlayerAction}>
+                      <input type="hidden" name="tournament_id" value={id} />
+                      <input type="hidden" name="player_id" value={p.id} />
+                      <button type="submit" className="mini-danger-btn">Hapus</button>
+                    </form>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </TournamentWorkspace>
+      );
+    }
+
+    if (sectionKey === "teams") {
+      return (
+        <TournamentWorkspace tournament={tournament} active={sectionKey}>
+          <div className="workspace-section-heading">
+            <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
+          </div>
+          <AddTeamForm
+            tournamentId={id}
+            players={store.players.filter((player) => player.tournament_id === id).map((player) => ({
+              id: player.id,
+              full_name: player.full_name,
+              category: player.category ?? null,
+            }))}
+          />
+          {tournamentTeams.length === 0 ? (
+            <EmptyState icon="▦" title="Belum ada tim" description="Tambahkan pasangan tim untuk memulai penjadwalan match." />
+          ) : (
+            <div className="workspace-record-list">
+              {tournamentTeams.map((t) => (
+                <article className="workspace-record" key={t.id}>
+                  <div><b>{t.team_name}</b></div>
+                  <div className="record-actions">
+                    <span>{t.category ?? "Category not set"} · {t.player_a_id && !t.player_b_id ? "Solo" : "Team"}</span>
+                    <form action={deleteTeamAction}>
+                      <input type="hidden" name="tournament_id" value={id} />
+                      <input type="hidden" name="team_id" value={t.id} />
+                      <button type="submit" className="mini-danger-btn">Hapus</button>
+                    </form>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </TournamentWorkspace>
+      );
+    }
+
+    if (sectionKey === "courts") {
+      const nextNum = tournamentCourts.reduce((max, c) => Math.max(max, c.court_number), 0) + 1;
+      return (
+        <TournamentWorkspace tournament={tournament} active={sectionKey}>
+          <div className="workspace-section-heading">
+            <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
+          </div>
+          <AddCourtForm tournamentId={id} nextCourtNumber={nextNum} />
+          {tournamentCourts.length === 0 ? (
+            <EmptyState icon="▤" title="Belum ada court" description="Tambahkan court untuk turnamen ini." />
+          ) : (
+            <div className="workspace-record-list">
+              {tournamentCourts.map((c) => (
+                <article className="workspace-record" key={c.id}>
+                  <div>
+                    <b>{c.court_name ?? `Court ${c.court_number}`}</b>
+                    <small className="record-sub">Court #{c.court_number}</small>
+                  </div>
+                  <div className="record-actions">
+                    <AssignCourtRefereeForm
+                      tournamentId={id}
+                      courtId={c.id}
+                      courtLabel={c.court_name ?? `Court ${c.court_number}`}
+                      assignedRefereeId={c.assigned_referee}
+                      referees={tournamentReferees.map((r) => ({ user_id: r.user_id, label: r.display_name }))}
+                    />
+                    <form action={toggleCourtActiveAction}>
+                      <input type="hidden" name="tournament_id" value={id} />
+                      <input type="hidden" name="court_id" value={c.id} />
+                      <input type="hidden" name="is_active" value={String(!c.is_active)} />
+                      <button type="submit" className={`mini-btn ${c.is_active ? "active" : ""}`}>
+                        {c.is_active ? "Active ✓" : "Inactive"}
+                      </button>
+                    </form>
+                    {isSuperAdmin || profile.role === "operator" || profile.role === "tournament_operator" ? (
+                      <form action={deleteCourtAction}>
+                        <input type="hidden" name="tournament_id" value={id} />
+                        <input type="hidden" name="court_id" value={c.id} />
+                        <button type="submit" className="mini-danger-btn">Hapus</button>
+                      </form>
+                    ) : null}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </TournamentWorkspace>
+      );
+    }
+
+    if (sectionKey === "referees") {
+      return (
+        <TournamentWorkspace tournament={tournament} active={sectionKey}>
+          <div className="workspace-section-heading">
+            <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
+          </div>
+          {isSuperAdmin && <CreateRefereeAccountForm />}
+          <AddRefereeForm tournamentId={id} referees={refereeOptions} />
+          {tournamentReferees.length === 0 ? (
+            <EmptyState icon="♙" title="Belum ada wasit" description="Tugaskan wasit untuk turnamen ini." />
+          ) : (
+            <div className="workspace-record-list">
+              {tournamentReferees.map((r) => (
+                <article className="workspace-record" key={r.user_id}>
+                  <div>
+                    <b>{r.display_name}</b>
+                    <small className="record-sub">ID: {r.user_id.slice(0, 8)}…</small>
+                  </div>
+                  <div className="record-actions">
+                    <span>Assigned referee</span>
+                    <form action={deleteTournamentRefereeAction}>
+                      <input type="hidden" name="tournament_id" value={id} />
+                      <input type="hidden" name="user_id" value={r.user_id} />
+                      <button type="submit" className="mini-danger-btn">Hapus</button>
+                    </form>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </TournamentWorkspace>
+      );
+    }
+
+    if (sectionKey === "matches") {
+      const tournamentMatches = store.matches.filter((m) => m.tournament_id === id);
+      const nextMatchNum = tournamentMatches.reduce((max, m) => Math.max(max, m.match_number ?? 0), 0) + 1;
+      const courtMap = new Map(tournamentCourts.map((c) => [c.id, c.court_name ?? `Court ${c.court_number}`]));
+      const scoringMatches: ScoringMatchItem[] = tournamentMatches.map((m) => {
+        const teamA = store.teams.find((team) => team.tournament_id === id && team.team_name === m.team_a_name);
+        return {
+        id: m.id,
+        tournament_id: m.tournament_id,
+        round_name: m.round_name,
+        match_number: m.match_number,
+        status: m.status,
+        court_id: m.court_id,
+        court_label: (m.court_id && courtMap.get(m.court_id)) || "Belum ada court",
+        category: teamA?.category ?? null,
+        participant_format: teamA?.player_a_id && !teamA.player_b_id ? "solo" : "team",
+        scheduled_at: m.scheduled_at ?? null,
+        team_a_name: m.team_a_name,
+        team_b_name: m.team_b_name,
+        winner_team: m.winner_team,
+        score: m.score,
+        timing: m.timing,
+        };
+      });
+
+      return (
+        <TournamentWorkspace tournament={tournament} active={sectionKey}>
+          <div className="workspace-section-heading">
+            <div><span className="section-overline">MATCHES & SCORING</span><h2>{title}</h2><p>{description}</p></div>
+          </div>
+          <ScheduleMatchForm
+            tournamentId={id}
+            nextMatchNumber={nextMatchNum}
+            courts={tournamentCourts}
+            teams={tournamentTeams}
+            isDemo={true}
+          />
+          <MatchScoringConsole
+            matches={scoringMatches}
+            courts={tournamentCourts.map((c) => ({
+              id: c.id,
+              tournament_id: c.tournament_id,
+              label: c.court_name ?? `Court ${c.court_number}`,
+            }))}
+            isDemo={true}
+            canAssignCourt={true}
+            canDeleteMatch={true}
+          />
+        </TournamentWorkspace>
+      );
+    }
+
+    // standings-bracket (Demo Mode)
+    const tournamentMatches = store.matches.filter((m) => m.tournament_id === id);
+    const courtMap = new Map(tournamentCourts.map((c) => [c.id, c.court_name ?? `Court ${c.court_number}`]));
+    const bracketMatches = buildBracketNodeMatches(tournamentMatches, courtMap);
+    const standings = calculateStandings(tournamentTeams, tournamentMatches);
+
+    return (
+      <TournamentWorkspace tournament={tournament} active={sectionKey}>
+        <div className="workspace-section-heading">
+          <div><span className="section-overline">LIVE BRACKET & STANDINGS</span><h2>{title}</h2><p>{description}</p></div>
+        </div>
+
+        <BracketGeneratorForm tournamentId={id} teams={tournamentTeams} />
+
+        <TournamentBracketTree
+          matches={bracketMatches}
+          title={`${tournament.name} · Maindraw Bracket`}
+          subtitle="Skor terisi otomatis setelah pertandingan selesai dan 0-0 sebelum dimulai. Pemenang melaju otomatis hingga Final."
+        />
+
+        <div className="section-title" style={{ marginTop: 26 }}>
+          <div>
+            <span className="section-overline">TEAM STANDINGS</span>
+            <h2>Klasemen & Rekap Pertandingan</h2>
+          </div>
+        </div>
+
+        {standings.length === 0 ? (
+          <EmptyState icon="⌁" title="Belum ada tim terdaftar" description="Tambahkan tim dan selesaikan match untuk melihat klasemen." />
+        ) : (
+          <div className="standings-table-wrap">
+            <table className="standings-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Team</th>
+                  <th>Category</th>
+                  <th>P</th>
+                  <th>W</th>
+                  <th>L</th>
+                  <th>Sets (W-L)</th>
+                  <th>Games (W-L)</th>
+                  <th>Pts</th>
+                </tr>
+              </thead>
+              <tbody>
+                {standings.map((row, idx) => (
+                  <tr key={row.teamId}>
+                    <td>{idx + 1}</td>
+                    <td><b>{row.teamName}</b></td>
+                    <td>{row.category ?? "-"}</td>
+                    <td>{row.played}</td>
+                    <td>{row.won}</td>
+                    <td>{row.lost}</td>
+                    <td>{row.setsWon}-{row.setsLost}</td>
+                    <td>{row.gamesWon}-{row.gamesLost}</td>
+                    <td className="pts-col">{row.points}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </TournamentWorkspace>
+    );
+  }
+
+  // Supabase Mode
+  if (!supabase) notFound();
+
+  if (sectionKey === "players") {
+    const result = await supabase
+      .from("players")
+      .select("id, full_name, created_at")
+      .eq("tournament_id", id)
+      .order("created_at", { ascending: true });
+    rows = (result.data ?? []) as Row[];
+    errorText = result.error?.message ?? null;
+  } else if (sectionKey === "teams") {
+    const [result, playersResult] = await Promise.all([
+      supabase
+        .from("teams")
+        .select("id, team_name, category, player_a_id, player_b_id")
+        .eq("tournament_id", id)
+        .order("team_name", { ascending: true }),
+      supabase
+        .from("players")
+        .select("id, full_name, category")
+        .eq("tournament_id", id)
+        .order("full_name", { ascending: true }),
+    ]);
+    rows = (result.data ?? []) as Row[];
+    teamPlayerOptions = (playersResult.data ?? []).map((player) => ({
+      id: String(player.id),
+      full_name: String(player.full_name),
+      category: player.category ? String(player.category) : null,
+    }));
+    errorText = result.error?.message ?? playersResult.error?.message ?? null;
+  } else if (sectionKey === "matches") {
+    const [matchesRes, courtsRes, teamsRes] = await Promise.all([
+      supabase
+        .from("matches")
+        .select("id, round_name, match_number, status, court_id, winner_team, scheduled_at, team_a:teams!matches_team_a_fkey(team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(team_name, category, player_a_id, player_b_id)")
+        .eq("tournament_id", id)
+        .order("match_number", { ascending: true }),
+      supabase
+        .from("courts")
+        .select("id, court_number, court_name")
+        .eq("tournament_id", id)
+        .order("court_number", { ascending: true }),
+      supabase.from("teams").select("id, team_name, category, player_a_id, player_b_id").eq("tournament_id", id).order("team_name"),
+    ]);
+    errorText = matchesRes.error?.message ?? null;
+    const courtRows = (courtsRes.data ?? []) as { id: string; court_number: number; court_name: string | null }[];
+    const courtMap = new Map(courtRows.map((c) => [c.id, c.court_name ?? `Court ${c.court_number}`]));
+    const matchRows = matchesRes.data ?? [];
+    const nextMatchNum = matchRows.reduce((max, m) => Math.max(max, Number(m.match_number ?? 0)), 0) + 1;
+
+    const scoringMatches: ScoringMatchItem[] = matchRows.map((m) => ({
+      id: String(m.id),
+      tournament_id: id,
+      round_name: m.round_name ? String(m.round_name) : null,
+      match_number: m.match_number ? Number(m.match_number) : null,
+      status: String(m.status ?? "scheduled"),
+      court_id: m.court_id ? String(m.court_id) : null,
+      court_label: (m.court_id && courtMap.get(String(m.court_id))) || "Belum ada court",
+      category: m.team_a?.[0]?.category ?? m.team_b?.[0]?.category ?? null,
+      participant_format: m.team_a?.[0]?.player_a_id && !m.team_a?.[0]?.player_b_id ? "solo" : "team",
+      scheduled_at: m.scheduled_at ? String(m.scheduled_at) : null,
+      team_a_name: m.team_a?.[0]?.team_name ?? "Team A",
+      team_b_name: m.team_b?.[0]?.team_name ?? "Team B",
+      winner_team: m.winner_team ? String(m.winner_team) : null,
+      score: null,
+    }));
+
+    return (
+      <TournamentWorkspace tournament={tournament} active={sectionKey}>
+        <div className="workspace-section-heading">
+          <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
+        </div>
+        <ScheduleMatchForm
+          tournamentId={id}
+          nextMatchNumber={nextMatchNum}
+          courts={courtRows}
+          teams={(teamsRes.data ?? []).map((team) => ({
+            id: team.id,
+            team_name: team.team_name,
+            category: team.category,
+            player_a_id: team.player_a_id,
+            player_b_id: team.player_b_id,
+          }))}
+          isDemo={false}
+        />
+        {errorText ? (
+          <div className="notice" role="alert"><span>!</span><p>Data match tidak dapat dimuat ({errorText}).</p></div>
+        ) : (
+          <MatchScoringConsole
+            matches={scoringMatches}
+            courts={courtRows.map((c) => ({
+              id: c.id,
+              tournament_id: id,
+              label: c.court_name ?? `Court ${c.court_number}`,
+            }))}
+            isDemo={false}
+            canAssignCourt={true}
+            canDeleteMatch={true}
+          />
+        )}
+      </TournamentWorkspace>
+    );
+  } else if (sectionKey === "courts") {
+    const [result, memberships, matches] = await Promise.all([
+      supabase.from("courts").select("id, court_number, court_name, assigned_referee, is_active").eq("tournament_id", id).order("court_number", { ascending: true }),
+      supabase.from("tournament_users").select("user_id").eq("tournament_id", id).eq("role", "referee"),
+      supabase.from("matches").select("court_id, status").eq("tournament_id", id),
+    ]);
+    rows = (result.data ?? []) as Row[];
+    errorText = result.error?.message ?? memberships.error?.message ?? matches.error?.message ?? null;
+    const refereeIds = (memberships.data ?? []).map((item) => String(item.user_id));
+    const profiles = refereeIds.length
+      ? await supabase.from("profiles").select("id, full_name").in("id", refereeIds)
+      : { data: [], error: null };
+    errorText = errorText ?? profiles.error?.message ?? null;
+    courtReferees = (profiles.data ?? []).map((referee) => ({ user_id: String(referee.id), label: referee.full_name || `Wasit ${String(referee.id).slice(0, 8)}` }));
+    const matchesByCourt = new Map<string, string[]>();
+    for (const match of matches.data ?? []) {
+      const courtId = String(match.court_id);
+      matchesByCourt.set(courtId, [...(matchesByCourt.get(courtId) ?? []), String(match.status)]);
+    }
+    const assignedCourtByReferee = new Map(rows.filter((court) => court.assigned_referee).map((court) => [String(court.assigned_referee), String(court.id)]));
+    courtsWithBusyReferee = new Set(courtReferees.filter((referee) => {
+      const otherCourt = assignedCourtByReferee.get(referee.user_id);
+      if (!otherCourt) return false;
+      const statuses = matchesByCourt.get(otherCourt) ?? [];
+      return statuses.length === 0 || statuses.some((status) => !["completed", "cancelled"].includes(status));
+    }).map((referee) => referee.user_id));
+  } else if (sectionKey === "referees") {
+    const [assignmentsResult, profilesResult] = await Promise.all([
+      supabase
+        .from("tournament_users")
+        .select("user_id, role, created_at")
+        .eq("tournament_id", id)
+        .eq("role", "referee")
+        .order("created_at", { ascending: true }),
+      supabase.rpc("get_tournament_referee_directory", { p_tournament_id: id }),
+    ]);
+    rows = (assignmentsResult.data ?? []) as Row[];
+    errorText = assignmentsResult.error?.message ?? profilesResult.error?.message ?? null;
+    const assignedUserIds = rows.map((row) => String(row.user_id));
+    const assignedProfiles = assignedUserIds.length
+      ? await supabase.from("profiles").select("id, full_name").in("id", assignedUserIds)
+      : { data: [], error: null };
+    errorText = errorText ?? assignedProfiles.error?.message ?? null;
+    const namesById = new Map((assignedProfiles.data ?? []).map((profile) => [String(profile.id), String(profile.full_name ?? "Wasit")]));
+    rows = rows.map((row) => ({ ...row, full_name: namesById.get(String(row.user_id)) ?? "Wasit" }));
+    const assignedIds = new Set(rows.map((row) => String(row.user_id)));
+    const availableReferees = (profilesResult.data ?? []) as { id: string; full_name: string }[];
+    refereeOptions = availableReferees
+      .filter((referee) => !assignedIds.has(String(referee.id)))
+      .map((referee) => ({ id: String(referee.id), full_name: String(referee.full_name) }));
+  } else {
+    // Supabase bracket and standings
+    const [teamsRes, matchesRes] = await Promise.all([
+      supabase.from("teams").select("id, team_name, category, player_a_id, player_b_id").eq("tournament_id", id),
+      supabase.from("matches").select("id, round_name, match_number, status, winner_team, court_id, team_a, team_b, score_state, bracket_round_index, bracket_slot_index, bracket_category, next_match_id, next_match_side, placeholder_a, placeholder_b, team_a_row:teams!matches_team_a_fkey(team_name, category), team_b_row:teams!matches_team_b_fkey(team_name, category)").eq("tournament_id", id).order("match_number", { ascending: true }),
+    ]);
+    const teamsData = (teamsRes.data ?? []) as { id: string; team_name: string; category: string | null }[];
+    const teamsById = new Map(teamsData.map((team) => [team.id, team]));
+    const matchesData = (matchesRes.data ?? []) as {
+      id: string;
+      round_name: string | null;
+      match_number: number | null;
+      status: string;
+      winner_team: string | null;
+      team_a: string | null;
+      team_b: string | null;
+      court_id: string | null;
+      score_state: MatchScoreState | null;
+      bracket_round_index: number | null;
+      bracket_slot_index: number | null;
+      bracket_category: string | null;
+      next_match_id: string | null;
+      next_match_side: "A" | "B" | null;
+      placeholder_a: string | null;
+      placeholder_b: string | null;
+      team_a_row: { team_name: string; category: string | null }[] | { team_name: string; category: string | null } | null;
+      team_b_row: { team_name: string; category: string | null }[] | { team_name: string; category: string | null } | null;
+    }[];
+    const oneTeam = (value: typeof matchesData[number]["team_a_row"]) => Array.isArray(value) ? value[0] ?? null : value;
+    const bracketMatches = buildBracketNodeMatches(matchesData.map((match) => {
+      const teamA = oneTeam(match.team_a_row);
+      const teamB = oneTeam(match.team_b_row);
+      return {
+        id: match.id,
+        round_name: match.round_name,
+        match_number: match.match_number,
+        category: match.bracket_category ?? teamA?.category ?? teamB?.category ?? null,
+        status: match.status,
+        court_id: match.court_id,
+        team_a_name: teamA?.team_name ?? match.placeholder_a ?? "BYE",
+        team_b_name: teamB?.team_name ?? match.placeholder_b ?? "BYE",
+        winner_team: match.winner_team,
+        score: match.score_state ?? createInitialScoreState(),
+        bracket_round_index: match.bracket_round_index,
+        bracket_slot_index: match.bracket_slot_index,
+        next_match_id: match.next_match_id,
+        next_match_side: match.next_match_side,
+        placeholder_a: match.placeholder_a,
+        placeholder_b: match.placeholder_b,
+      };
+    }), new Map());
+    const completedMatches = matchesData.filter((m) => m.status === "completed" && m.winner_team);
+    return (
+      <TournamentWorkspace tournament={tournament} active={sectionKey}>
+        <div className="workspace-section-heading">
+          <div><span className="section-overline">STANDINGS & BRACKET</span><h2>{title}</h2><p>{description}</p></div>
+        </div>
+        <BracketGeneratorForm tournamentId={id} teams={teamsData} />
+        <TournamentBracketTree
+          matches={bracketMatches}
+          title={`${tournament.name} · Maindraw Bracket`}
+          subtitle="Peserta diambil dari kategori. Pemenang dan bye maju otomatis ke match berikutnya."
+        />
+        {completedMatches.length === 0 ? (
+          <EmptyState
+            icon="⌁"
+            title="Belum ada hasil pertandingan selesai"
+            description="Selesaikan match dan catat winner_team untuk menampilkan rekap hasil turnamen."
+          />
+        ) : (
+          <div className="workspace-record-list">
+            {completedMatches.map((m) => (
+              <article className="workspace-record" key={m.id}>
+                <b>{formatMatchCategoryTitle(m.match_number, teamsById.get(m.team_a ?? "")?.category ?? teamsById.get(m.team_b ?? "")?.category)}</b>
+                <span>Winner: {m.winner_team}</span>
+              </article>
+            ))}
+          </div>
+        )}
+        {teamsData.length > 0 && (
+          <div className="notice">
+            <span>i</span>
+            <p>
+              {teamsData.length} peserta terdaftar pada turnamen ini.
+            </p>
+          </div>
+        )}
+      </TournamentWorkspace>
+    );
+  }
+
+  return (
+    <TournamentWorkspace tournament={tournament} active={sectionKey}>
+      <div className="workspace-section-heading">
+        <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
+      </div>
+      {sectionKey === "players" && <AddPlayerForm tournamentId={id} />}
+      {sectionKey === "teams" && <AddTeamForm tournamentId={id} players={teamPlayerOptions} />}
+      {sectionKey === "courts" && (
+        <AddCourtForm
+          tournamentId={id}
+          nextCourtNumber={rows.reduce((max, r) => Math.max(max, Number(r.court_number ?? 0)), 0) + 1}
+        />
+      )}
+      {sectionKey === "referees" && isSuperAdmin && <CreateRefereeAccountForm />}
+      {sectionKey === "referees" && <AddRefereeForm tournamentId={id} referees={refereeOptions} />}
+
+      {errorText ? (
+        <div className="notice" role="alert">
+          <span>!</span>
+          <p>Data tidak dapat dimuat karena izin query atau kebijakan RLS ({errorText}).</p>
+        </div>
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon="▦"
+          title={`No ${title.toLowerCase()} yet`}
+          description={`No ${title.toLowerCase()} records are available for this tournament.`}
+        />
+      ) : (
+        <div className="workspace-record-list">
+          {rows.map((row, index) => (
+            <article className="workspace-record" key={String(row.id ?? row.user_id ?? index)}>
+              <b>{recordTitle(sectionKey, row)}</b>
+              <div className="record-actions">
+                <span>{recordDetail(sectionKey, row)}</span>
+                {sectionKey === "players" && row.id && (
+                  <form action={deletePlayerAction}>
+                    <input type="hidden" name="tournament_id" value={id} />
+                    <input type="hidden" name="player_id" value={String(row.id)} />
+                    <button type="submit" className="mini-danger-btn">Hapus</button>
+                  </form>
+                )}
+                {sectionKey === "teams" && row.id && (
+                  <form action={deleteTeamAction}>
+                    <input type="hidden" name="tournament_id" value={id} />
+                    <input type="hidden" name="team_id" value={String(row.id)} />
+                    <button type="submit" className="mini-danger-btn">Hapus</button>
+                  </form>
+                )}
+                {sectionKey === "courts" && row.id && (
+                  <>
+                    <AssignCourtRefereeForm
+                      tournamentId={id}
+                      courtId={String(row.id)}
+                      courtLabel={String(row.court_name ?? `Court ${row.court_number ?? ""}`)}
+                      assignedRefereeId={row.assigned_referee ? String(row.assigned_referee) : null}
+                      referees={courtReferees.filter((referee) => referee.user_id === row.assigned_referee || !courtsWithBusyReferee.has(referee.user_id))}
+                    />
+                    <form action={toggleCourtActiveAction}>
+                      <input type="hidden" name="tournament_id" value={id} />
+                      <input type="hidden" name="court_id" value={String(row.id)} />
+                      <input type="hidden" name="is_active" value={String(!Boolean(row.is_active))} />
+                      <button type="submit" className={`mini-btn ${row.is_active ? "active" : ""}`}>
+                        {row.is_active ? "Active ✓" : "Inactive"}
+                      </button>
+                    </form>
+                    <form action={deleteCourtAction}>
+                      <input type="hidden" name="tournament_id" value={id} />
+                      <input type="hidden" name="court_id" value={String(row.id)} />
+                      <button type="submit" className="mini-danger-btn">Hapus</button>
+                    </form>
+                  </>
+                )}
+                {sectionKey === "referees" && row.user_id && (
+                  <form action={deleteTournamentRefereeAction}>
+                    <input type="hidden" name="tournament_id" value={id} />
+                    <input type="hidden" name="user_id" value={String(row.user_id)} />
+                    <button type="submit" className="mini-danger-btn">Hapus</button>
+                  </form>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </TournamentWorkspace>
+  );
+}
+
+function recordTitle(section: SectionKey, row: Row) {
+  if (section === "players") return String(row.full_name ?? "Player");
+  if (section === "teams") return String(row.team_name ?? "Team");
+  if (section === "courts") return String(row.court_name ?? `Court ${row.court_number ?? ""}`);
+  if (section === "referees") return String(row.full_name ?? `Referee · ${String(row.user_id ?? "").slice(0, 8)}…`);
+  return "";
+}
+
+function formatMatchCategoryTitle(matchNumber: number | null | undefined, category: string | null | undefined) {
+  const labels: Record<string, string> = {
+    men_open: "Men's Open",
+    women_open: "Women's Open",
+    mixed_open: "Mixed Open",
+    men_35_plus: "Men's 35+",
+    women_35_plus: "Women's 35+",
+    mixed_35_plus: "Mixed 35+",
+  };
+  const categoryLabel = category ? labels[category] ?? category : "Tanpa kategori";
+  return `Match ${matchNumber ?? "-"} (${categoryLabel})`;
+}
+
+function recordDetail(section: SectionKey, row: Row) {
+  if (section === "players") return "Registered player";
+  if (section === "teams") {
+    const labels: Record<string, string> = {
+      men_open: "Men's Open",
+      women_open: "Women's Open",
+      mixed_open: "Mixed Open",
+      men_35_plus: "Men's 35+",
+      women_35_plus: "Women's 35+",
+      mixed_35_plus: "Mixed 35+",
+    };
+    const category = String(row.category ?? "");
+    const categoryText = labels[category] ?? (category || "Category not set");
+    const formatText = row.player_a_id && !row.player_b_id ? "Solo" : "Team";
+    return `${categoryText} · ${formatText}`;
+  }
+  if (section === "courts") return `${row.is_active ? "Active" : "Inactive"} · Referee ${row.assigned_referee ? "assigned" : "unassigned"}`;
+  if (section === "referees") return "Assigned to this tournament";
+  return "";
+}

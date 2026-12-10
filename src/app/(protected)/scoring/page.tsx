@@ -1,0 +1,218 @@
+import { requirePageSession } from "@/lib/auth/authorization";
+import { createClient } from "@/lib/supabase/server";
+import { getDemoStore } from "@/lib/demo/store";
+import { PageHeading } from "@/components/app-shell";
+import { MatchScoringConsole, type ScoringMatchItem } from "@/components/match-scoring-console";
+import { ProRefereeConsole } from "@/components/pro-referee-console";
+import type { MatchScoreState } from "@/lib/padel/scoring";
+
+export const instant = false;
+
+export default async function ScoringPage() {
+  const { profile, isDemo } = await requirePageSession("scoring");
+  let matches: ScoringMatchItem[] = [];
+  let courts: { id: string; tournament_id: string; label: string }[] = [];
+  let assignedCourts: { id: string; court_number: number; court_name: string; tournament_name: string }[] = [];
+  let refereeName = profile.displayName ?? "Referee";
+
+  if (isDemo) {
+    const store = getDemoStore();
+    if (profile.role === "referee") {
+      const refAcc = store.refereeAccounts.find((r) => r.id === profile.id);
+      if (refAcc) refereeName = refAcc.full_name;
+    }
+
+    const accessibleIds =
+      profile.role === "super_admin"
+        ? new Set(store.tournaments.map((t) => t.id))
+        : new Set(
+            store.tournamentUsers
+              .filter((m) => m.user_id === profile.id && m.role === profile.role)
+              .map((m) => m.tournament_id),
+          );
+
+    const tMap = new Map(store.tournaments.map((t) => [t.id, t.name]));
+    const courtMap = new Map(store.courts.map((c) => [c.id, c.court_name ?? `Court ${c.court_number}`]));
+
+    const accessibleCourts = store.courts
+      .filter((c) => accessibleIds.has(c.tournament_id))
+      .sort((a, b) => a.court_number - b.court_number);
+
+    courts = accessibleCourts.map((c) => ({
+      id: c.id,
+      tournament_id: c.tournament_id,
+      label: c.court_name ?? `Court ${c.court_number}`,
+    }));
+
+    const myCourts = accessibleCourts.filter((c) => c.assigned_referee === profile.id);
+    assignedCourts = myCourts.map((c) => ({
+      id: c.id,
+      court_number: c.court_number,
+      court_name: c.court_name ?? `Court ${c.court_number}`,
+      tournament_name: tMap.get(c.tournament_id) ?? "Tournament",
+    }));
+
+    const assignedCourtIds = new Set(myCourts.map((c) => c.id));
+
+    const filteredMatches = store.matches.filter((m) => {
+      if (!accessibleIds.has(m.tournament_id)) return false;
+      if (profile.role === "referee") {
+        return Boolean(m.court_id && assignedCourtIds.has(m.court_id));
+      }
+      return true;
+    });
+
+    matches = filteredMatches
+      .sort((a, b) => {
+        const order: Record<string, number> = { live: 0, scheduled: 1, completed: 2 };
+        return (order[a.status] ?? 3) - (order[b.status] ?? 3);
+      })
+      .map((m) => ({
+        id: m.id,
+        tournament_id: m.tournament_id,
+        tournament_name: tMap.get(m.tournament_id),
+        round_name: m.round_name,
+        match_number: m.match_number,
+        status: m.status,
+        court_id: m.court_id,
+        court_label: (m.court_id && courtMap.get(m.court_id)) || "Belum ada court",
+        team_a_name: m.team_a_name,
+        team_b_name: m.team_b_name,
+        winner_team: m.winner_team,
+        score: m.score,
+        timing: m.timing,
+      }));
+  } else {
+    const supabase = await createClient();
+    const [{ data: tData }, { data: cData }, { data: mData }] = await Promise.all([
+      supabase.from("tournaments").select("id, name"),
+      supabase
+        .from("courts")
+        .select("id, tournament_id, court_number, court_name, assigned_referee, is_active")
+        .order("court_number", { ascending: true }),
+      supabase
+        .from("matches")
+        .select("id, tournament_id, round_name, match_number, status, court_id, winner_team, scheduled_at, score_state, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, team_a:teams!matches_team_a_fkey(team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(team_name, category, player_a_id, player_b_id)")
+        .order("match_number", { ascending: true }),
+    ]);
+
+    const tMap = new Map((tData ?? []).map((t) => [String(t.id), String(t.name)]));
+    const cList = (cData ?? []) as {
+      id: string;
+      tournament_id: string;
+      court_number: number;
+      court_name: string | null;
+      assigned_referee: string | null;
+      is_active: boolean;
+    }[];
+    const cMap = new Map(
+      cList.map((c) => [c.id, c.court_name ? String(c.court_name) : `Court ${c.court_number}`]),
+    );
+    const myCourts = cList.filter((c) => c.assigned_referee === profile.id);
+    assignedCourts = myCourts.map((c) => ({
+      id: c.id,
+      court_number: c.court_number,
+      court_name: c.court_name ? String(c.court_name) : `Court ${c.court_number}`,
+      tournament_name: tMap.get(c.tournament_id) ?? "Tournament",
+    }));
+    const assignedCourtIds = new Set(myCourts.map((c) => c.id));
+
+    courts = cList.map((c) => ({
+      id: c.id,
+      tournament_id: c.tournament_id,
+      label: c.court_name ? String(c.court_name) : `Court ${c.court_number}`,
+    }));
+
+    const rawMatches = (mData ?? []) as {
+      id: string;
+      tournament_id: string;
+      round_name: string | null;
+      match_number: number | null;
+      status: string;
+      court_id: string | null;
+      winner_team: string | null;
+      scheduled_at: string | null;
+      score_state: MatchScoreState | null;
+      scoring_mode: "golden_point" | "advantage";
+      sets_to_win: 1 | 2;
+      started_at: string | null;
+      finished_at: string | null;
+      timer_accumulated_ms: number | null;
+      team_a: { team_name: string; category: string | null; player_a_id: string | null; player_b_id: string | null }[] | { team_name: string; category: string | null; player_a_id: string | null; player_b_id: string | null } | null;
+      team_b: { team_name: string; category: string | null; player_a_id: string | null; player_b_id: string | null }[] | { team_name: string; category: string | null; player_a_id: string | null; player_b_id: string | null } | null;
+    }[];
+
+    const getJoinedTeam = <T,>(relation: T[] | T | null): T | null =>
+      (Array.isArray(relation) ? relation[0] : relation) ?? null;
+
+    matches = rawMatches
+      .filter((m) => (profile.role === "referee" ? Boolean(m.court_id && assignedCourtIds.has(m.court_id)) : true))
+      .map((m) => {
+        const teamA = getJoinedTeam(m.team_a);
+        const teamB = getJoinedTeam(m.team_b);
+        return {
+        id: String(m.id),
+        tournament_id: String(m.tournament_id),
+        tournament_name: tMap.get(String(m.tournament_id)),
+        round_name: m.round_name ? String(m.round_name) : null,
+        match_number: m.match_number ? Number(m.match_number) : null,
+        status: String(m.status ?? "scheduled"),
+        court_id: m.court_id ? String(m.court_id) : null,
+        court_label: (m.court_id && cMap.get(String(m.court_id))) || "Belum ada court",
+        scheduled_at: m.scheduled_at ? String(m.scheduled_at) : null,
+        category: teamA?.category ?? teamB?.category ?? null,
+        participant_format: teamA?.player_a_id && !teamA.player_b_id ? "solo" : "team",
+        team_a_name: teamA?.team_name ?? "Team A",
+        team_b_name: teamB?.team_name ?? "Team B",
+        winner_team: m.winner_team ? String(m.winner_team)
+          : m.score_state?.winner === "A" ? teamA?.team_name ?? null
+            : m.score_state?.winner === "B" ? teamB?.team_name ?? null
+              : null,
+        score: m.score_state,
+        timing: m.status === "completed" || m.started_at || m.timer_accumulated_ms ? {
+          startedAtMs: m.status === "live" && m.started_at ? Date.parse(m.started_at) : null,
+          accumulatedMs: Number(m.timer_accumulated_ms ?? 0) + (m.status === "completed" && m.started_at && m.finished_at
+            ? Math.max(0, Date.parse(m.finished_at) - Date.parse(m.started_at))
+            : 0),
+          isRunning: m.status === "live" && Boolean(m.started_at) && !m.finished_at,
+          endedAtMs: m.finished_at ? Date.parse(m.finished_at) : null,
+        } : null,
+      };
+      });
+  }
+
+  if (profile.role === "referee") {
+    return (
+      <>
+        <PageHeading
+          eyebrow="COURT UMPIRE CONSOLE"
+          title={`Panel Wasit · ${refereeName}`}
+          description="Fokus pada pertandingan yang ditugaskan Operator untuk Anda. Catat skor dan pantau durasi pertandingan secara langsung ke LED Videotron."
+        />
+        <ProRefereeConsole
+          refereeName={refereeName}
+          assignedCourts={assignedCourts}
+          matches={matches}
+          isDemo={isDemo}
+        />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <PageHeading
+        eyebrow="LIVE SCOREKEEPER"
+        title="Scoring Console"
+        description="Input poin langsung di lapangan (0 / 15 / 30 / 40 / Golden Point / Deuce) dan perbarui Live Display secara otomatis."
+      />
+      <MatchScoringConsole
+        matches={matches}
+        courts={courts}
+        isDemo={isDemo}
+        canAssignCourt={true}
+        canDeleteMatch={true}
+      />
+    </>
+  );
+}

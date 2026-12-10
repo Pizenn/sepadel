@@ -1,0 +1,101 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { requireActiveSession } from "@/lib/auth/authorization";
+import { isTournamentId } from "@/lib/auth/tournaments";
+import { addDemoAuditLog, getDemoStore } from "@/lib/demo/store";
+import { createClient } from "@/lib/supabase/server";
+
+export type BrandingPersistResult = {
+  ok: boolean;
+  message: string;
+  configJson?: string;
+};
+
+export async function saveBrandingConfigAction(
+  tournamentId: string,
+  configJson: string,
+): Promise<BrandingPersistResult> {
+  if (!isTournamentId(tournamentId)) {
+    return { ok: false, message: "ID turnamen tidak valid." };
+  }
+
+  const { profile, isDemo } = await requireActiveSession();
+  if (profile.role !== "super_admin") {
+    return { ok: false, message: "Hanya Super Admin yang dapat menyimpan konfigurasi branding." };
+  }
+
+  if (isDemo) {
+    const store = getDemoStore();
+    store.brandingConfigs[tournamentId] = configJson;
+    addDemoAuditLog(tournamentId, profile.role, "BRANDING_SAVED", "Konfigurasi Branding Studio disimpan (Demo).");
+    revalidatePath("/branding-studio");
+    revalidatePath("/live-display");
+    return { ok: true, message: "Konfigurasi Branding Studio tersimpan di sesi Mode Demo." };
+  }
+
+  const supabase = await createClient();
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(configJson);
+  } catch {
+    return { ok: false, message: "Format JSON konfigurasi tidak valid." };
+  }
+
+  const { error } = await supabase.from("event_branding").upsert(
+    {
+      tournament_id: tournamentId,
+      config: parsed,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "tournament_id" },
+  );
+
+  if (error) {
+    console.error("Save event_branding failed:", error.code, error.message);
+    return {
+      ok: false,
+      message: `Gagal menyimpan ke tabel event_branding (${error.code ?? "RLS/schema"}). Gunakan Export JSON sebagai cadangan.`,
+    };
+  }
+
+  revalidatePath("/branding-studio");
+  revalidatePath("/live-display");
+  return { ok: true, message: "Konfigurasi Branding Studio tersimpan ke Supabase." };
+}
+
+export async function loadBrandingConfigAction(tournamentId: string): Promise<BrandingPersistResult> {
+  if (!isTournamentId(tournamentId)) {
+    return { ok: false, message: "ID turnamen tidak valid." };
+  }
+
+  const { isDemo } = await requireActiveSession();
+
+  if (isDemo) {
+    const store = getDemoStore();
+    const saved = store.brandingConfigs[tournamentId];
+    if (!saved) return { ok: false, message: "Belum ada konfigurasi tersimpan untuk turnamen ini di Mode Demo." };
+    return { ok: true, message: "Konfigurasi dimuat dari Mode Demo.", configJson: saved };
+  }
+
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("event_branding")
+    .select("config")
+    .eq("tournament_id", tournamentId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("Load event_branding failed:", error.code, error.message);
+    return { ok: false, message: "Tidak dapat membaca tabel event_branding." };
+  }
+  if (!data?.config) {
+    return { ok: false, message: "Belum ada konfigurasi tersimpan di Supabase untuk turnamen ini." };
+  }
+
+  return {
+    ok: true,
+    message: "Konfigurasi dimuat dari Supabase.",
+    configJson: JSON.stringify(data.config),
+  };
+}
