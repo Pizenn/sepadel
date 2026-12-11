@@ -58,17 +58,16 @@ export default async function CourtsPage() {
       });
   } else {
     const supabase = await createClient();
-    const { data: tournamentsData } = await supabase.from("tournaments").select("id, name");
-    const tMap = new Map((tournamentsData ?? []).map((t) => [t.id as string, t.name as string]));
-    firstTournamentId = (tournamentsData?.[0]?.id as string) ?? null;
-
-    const [{ data: courtsData }, { data: refsData }] = await Promise.all([
+    const [{ data: tournamentsData }, { data: courtsData }, { data: refsData }] = await Promise.all([
+      supabase.from("tournaments").select("id, name"),
       supabase
         .from("courts")
         .select("id, tournament_id, court_number, court_name, assigned_referee, is_active")
         .order("court_number", { ascending: true }),
       supabase.from("tournament_users").select("tournament_id, user_id, role").eq("role", "referee"),
     ]);
+    const tMap = new Map((tournamentsData ?? []).map((t) => [t.id as string, t.name as string]));
+    firstTournamentId = (tournamentsData?.[0]?.id as string) ?? null;
 
     courts = (courtsData ?? [])
       .filter((c) => tMap.has(c.tournament_id as string))

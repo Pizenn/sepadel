@@ -104,10 +104,11 @@ export function LiveDisplayBoard({
 
   useEffect(() => {
     if (!autoRefresh) return;
+    let realtimeConnected = false;
     const refresh = () => {
       void fetchLatest(payload.selectedTournamentId);
     };
-    const timer = setInterval(refresh, 1500);
+    const timer = setInterval(() => { if (!realtimeConnected) refresh(); }, 8000);
     const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
     document.addEventListener("visibilitychange", onVisible);
 
@@ -134,7 +135,10 @@ export function LiveDisplayBoard({
           .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh)
           .on("postgres_changes", { event: "*", schema: "public", table: "event_branding", filter: `tournament_id=eq.${tournamentId}` }, refresh)
           .on("postgres_changes", { event: "*", schema: "public", table: "tournaments", filter: `id=eq.${tournamentId}` }, refresh)
-          .subscribe((status) => { if (status === "SUBSCRIBED") refresh(); });
+          .subscribe((status) => {
+            realtimeConnected = status === "SUBSCRIBED";
+            if (realtimeConnected) refresh();
+          });
         removeRealtime = () => { void supabase.removeChannel(realtime); };
       } catch {
         // The short polling interval remains active when Realtime is unavailable.

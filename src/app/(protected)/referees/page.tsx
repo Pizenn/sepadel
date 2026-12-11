@@ -69,14 +69,13 @@ export default async function RefereesPage() {
       });
   } else {
     const supabase = await createClient();
-    const { data: tournamentsData } = await supabase.from("tournaments").select("id, name");
-    tournamentsList = ((tournamentsData ?? []) as { id: string; name: string }[]);
-    const tMap = new Map(tournamentsList.map((t) => [t.id, t.name]));
-
-    const [{ data: refsData }, { data: courtsData }] = await Promise.all([
+    const [{ data: tournamentsData }, { data: refsData }, { data: courtsData }] = await Promise.all([
+      supabase.from("tournaments").select("id, name"),
       supabase.from("tournament_users").select("user_id, tournament_id, role").eq("role", "referee"),
       supabase.from("courts").select("tournament_id, court_number, court_name, assigned_referee"),
     ]);
+    tournamentsList = ((tournamentsData ?? []) as { id: string; name: string }[]);
+    const tMap = new Map(tournamentsList.map((t) => [t.id, t.name]));
 
     assignments = (refsData ?? [])
       .filter((r) => tMap.has(String(r.tournament_id)))

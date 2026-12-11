@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
@@ -26,7 +27,7 @@ export type ProfileResult =
   | { status: "unavailable" }
   | { status: "active"; profile: ActiveProfile; isDemo: boolean };
 
-export async function getActiveProfile(): Promise<ProfileResult> {
+export const getActiveProfile = cache(async function getActiveProfile(): Promise<ProfileResult> {
   if (isDemoModeEnabled()) {
     const cookieStore = await cookies();
     const demoRole = cookieStore.get(DEMO_ROLE_COOKIE)?.value;
@@ -93,7 +94,7 @@ export async function getActiveProfile(): Promise<ProfileResult> {
     },
     isDemo: false,
   };
-}
+});
 
 export async function requireActiveSession() {
   const result = await getActiveProfile();

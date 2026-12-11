@@ -50,8 +50,9 @@ export function ProRefereeConsole({
     if (!tournamentIdsKey) return;
     let channel: ReturnType<ReturnType<typeof createClient>["channel"]> | null = null;
     const supabase = createClient();
+    let realtimeConnected = false;
     const refresh = () => router.refresh();
-    const timer = window.setInterval(refresh, 1800);
+    const timer = window.setInterval(() => { if (!realtimeConnected) refresh(); }, 8000);
     channel = supabase.channel(`referee-scoring:${tournamentIdsKey}`);
     for (const tournamentId of tournamentIdsKey.split(",")) {
       channel
@@ -59,7 +60,7 @@ export function ProRefereeConsole({
         .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${tournamentId}` }, refresh)
         .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh);
     }
-    channel.subscribe();
+    channel.subscribe((status) => { realtimeConnected = status === "SUBSCRIBED"; });
     return () => {
       window.clearInterval(timer);
       if (channel) void supabase.removeChannel(channel);

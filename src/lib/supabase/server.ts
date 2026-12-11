@@ -1,4 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
+import { cache } from "react";
 import { cookies } from "next/headers";
 
 function getSupabaseConfig() {
@@ -15,7 +16,7 @@ function getSupabaseConfig() {
   return { supabaseUrl, supabasePublishableKey };
 }
 
-export async function createClient() {
+export const createClient = cache(async function createClient() {
   const cookieStore = await cookies();
   const { supabaseUrl, supabasePublishableKey } = getSupabaseConfig();
 
@@ -35,4 +36,4 @@ export async function createClient() {
       },
     },
   });
-}
+});

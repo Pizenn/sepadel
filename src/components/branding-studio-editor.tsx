@@ -958,6 +958,7 @@ export function BrandingStudioEditor({
     if (!selectedTournamentId) return;
     let cancelled = false;
     let refreshing = false;
+    let realtimeConnected = false;
     const refresh = async () => {
       if (refreshing) return;
       refreshing = true;
@@ -983,7 +984,7 @@ export function BrandingStudioEditor({
       }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 1500);
+    const timer = window.setInterval(() => { if (!realtimeConnected) void refresh(); }, 10000);
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", onVisible);
     let removeRealtime: (() => void) | null = null;
@@ -996,7 +997,10 @@ export function BrandingStudioEditor({
         .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${selectedTournamentId}` }, () => void refresh())
         .on("postgres_changes", { event: "*", schema: "public", table: "event_branding", filter: `tournament_id=eq.${selectedTournamentId}` }, () => void refresh())
         .on("postgres_changes", { event: "*", schema: "public", table: "tournaments", filter: `id=eq.${selectedTournamentId}` }, () => void refresh())
-        .subscribe((status) => { if (status === "SUBSCRIBED") void refresh(); });
+        .subscribe((status) => {
+          realtimeConnected = status === "SUBSCRIBED";
+          if (realtimeConnected) void refresh();
+        });
       removeRealtime = () => { void supabase.removeChannel(realtime); };
     } catch {
       // Polling and same-browser broadcasts remain available without Realtime.

@@ -1,5 +1,6 @@
 ﻿import { redirect } from "next/navigation";
 import { connection } from "next/server";
+import Link from "next/link";
 import { LoginForm } from "@/components/login-form";
 import { getActiveProfile } from "@/lib/auth/authorization";
 import { hasSupabaseConfig, isDemoModeEnabled } from "@/lib/demo/config";
@@ -35,10 +36,10 @@ export default async function LoginPage() {
   return (
     <main className="auth-page">
       <section className="auth-card auth-card-wide">
-        <a className="brand auth-brand" href="/login">
+        <Link className="brand auth-brand" href="/login">
           <span className="brand-mark"><i /><i /><i /><i /></span>
           <span>SEPADEL<small>TOURNAMENT OS</small></span>
-        </a>
+        </Link>
         <div className="auth-eyebrow">SECURE WORKSPACE</div>
         <h1>Welcome back</h1>
         <p className="auth-intro">Sign in to continue to SEPADEL Tournament Control.</p>

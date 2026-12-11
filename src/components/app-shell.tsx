@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { canAccessPage, type AppRole, type ProtectedPage } from "@/lib/auth/roles";
@@ -13,6 +13,11 @@ const navigation: { href: string; icon: string; label: string; page: ProtectedPa
   { href: "/live-display?screen=1", icon: "◉", label: "Live Display", page: null },
   { href: "/branding-studio", icon: "✳", label: "Branding Studio", page: "branding-studio" },
 ];
+
+function NavigationPendingHint() {
+  const { pending } = useLinkStatus();
+  return <span className={`nav-pending${pending ? " is-pending" : ""}`} aria-hidden="true" />;
+}
 
 export function AppShell({
   children,
@@ -65,6 +70,7 @@ export function AppShell({
               >
                 <span className="nav-icon" aria-hidden="true">{item.icon}</span>
                 <span className="nav-text">{item.label}</span>
+                <NavigationPendingHint />
                 {(item.href === "/live-display" || item.href === "/scoring") && (
                   <span className="live-dot" aria-hidden="true" />
                 )}

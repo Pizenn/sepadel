@@ -96,21 +96,16 @@ export default async function DashboardPage() {
     }
   } else {
     const supabase = await createClient();
-    const [tRes, cRes, mRes] = await Promise.all([
-      supabase.from("tournaments").select("id, name, status"),
-      supabase.from("courts").select("id, tournament_id, court_number, court_name, assigned_referee, is_active"),
-      supabase.from("matches").select("id, tournament_id, round_name, match_number, status, court_id, score_state, team_a:teams!matches_team_a_fkey(team_name), team_b:teams!matches_team_b_fkey(team_name)"),
-    ]);
-    const tList = (tRes.data ?? []) as { id: string; name: string; status: string }[];
-    const cList = (cRes.data ?? []) as {
+    const tList: { id: string; name: string; status: string }[] = [];
+    const cList: {
       id: string;
       tournament_id: string;
       court_number: number;
       court_name: string | null;
       assigned_referee: string | null;
       is_active: boolean;
-    }[];
-    const mList = (mRes.data ?? []) as {
+    }[] = [];
+    const mList: {
       id: string;
       tournament_id: string;
       round_name: string | null;
@@ -120,7 +115,35 @@ export default async function DashboardPage() {
       score_state: MatchScoreState | null;
       team_a: { team_name: string }[] | null;
       team_b: { team_name: string }[] | null;
-    }[];
+    }[] = [];
+
+    if (profile.role === "referee") {
+      const { data: assignedCourts } = await supabase
+        .from("courts")
+        .select("id, tournament_id, court_number, court_name, assigned_referee, is_active")
+        .eq("assigned_referee", profile.id);
+      cList.push(...((assignedCourts ?? []) as typeof cList));
+      const courtIds = cList.map((court) => court.id);
+      const tournamentIds = [...new Set(cList.map((court) => court.tournament_id))];
+      if (courtIds.length) {
+        const [tRes, mRes] = await Promise.all([
+          supabase.from("tournaments").select("id, name, status").in("id", tournamentIds),
+          supabase.from("matches").select("id, tournament_id, round_name, match_number, status, court_id, score_state, team_a:teams!matches_team_a_fkey(team_name), team_b:teams!matches_team_b_fkey(team_name)")
+            .in("court_id", courtIds).in("status", ["scheduled", "live", "paused"]),
+        ]);
+        tList.push(...((tRes.data ?? []) as typeof tList));
+        mList.push(...((mRes.data ?? []) as typeof mList));
+      }
+    } else {
+      const [tRes, cRes, mRes] = await Promise.all([
+        supabase.from("tournaments").select("id, name, status"),
+        supabase.from("courts").select("id, tournament_id, court_number, court_name, assigned_referee, is_active"),
+        supabase.from("matches").select("id, tournament_id, round_name, match_number, status, court_id, score_state, team_a:teams!matches_team_a_fkey(team_name), team_b:teams!matches_team_b_fkey(team_name)").eq("status", "live"),
+      ]);
+      tList.push(...((tRes.data ?? []) as typeof tList));
+      cList.push(...((cRes.data ?? []) as typeof cList));
+      mList.push(...((mRes.data ?? []) as typeof mList));
+    }
 
     liveTournamentId = tList.find((t) => t.status === "live")?.id ?? tList[0]?.id ?? null;
     const tMap = new Map(tList.map((t) => [t.id, t.name]));

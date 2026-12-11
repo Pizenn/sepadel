@@ -38,14 +38,15 @@ export function TournamentBracketTree({
 
   useEffect(() => {
     if (!tournamentId) return;
+    let realtimeConnected = false;
     const refresh = () => router.refresh();
-    const timer = window.setInterval(refresh, 2500);
+    const timer = window.setInterval(() => { if (!realtimeConnected) refresh(); }, 8000);
     const supabase = createClient();
     const channel = supabase.channel(`bracket-sync:${tournamentId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${tournamentId}` }, refresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${tournamentId}` }, refresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh)
-      .subscribe();
+      .subscribe((status) => { realtimeConnected = status === "SUBSCRIBED"; });
     return () => {
       window.clearInterval(timer);
       void supabase.removeChannel(channel);
