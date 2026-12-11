@@ -583,27 +583,34 @@ export async function assignRefereeToTournamentAction(
   return { success: "Wasit berhasil ditugaskan ke turnamen.", savedAt: Date.now() };
 }
 
-export async function deleteTournamentAction(formData: FormData) {
+export async function deleteTournamentAction(_previousState: ActionFeedback, formData: FormData): Promise<ActionFeedback> {
   const tournamentId = String(formData.get("tournament_id") ?? "");
   const redirectTo = String(formData.get("redirect_to") ?? "").trim();
-  if (!isTournamentId(tournamentId)) return;
+  if (!isTournamentId(tournamentId)) return { error: "ID turnamen tidak valid." };
+  if (redirectTo && redirectTo !== "/tournaments") return { error: "Alamat pengalihan tidak valid." };
 
-  const { profile, isDemo } = await requireActiveSession();
-  if (profile.role !== "super_admin") return;
+  const access = await verifyTournamentWriteAccess(tournamentId);
+  if (!access.ok) return { error: access.error };
+  if (access.profile.role !== "super_admin") return { error: "Hanya Super Admin yang dapat menghapus turnamen." };
 
-  if (isDemo) {
-    const store = getDemoStore();
-    store.tournaments = store.tournaments.filter((t) => t.id !== tournamentId);
-    store.tournamentUsers = store.tournamentUsers.filter((u) => u.tournament_id !== tournamentId);
-    store.players = store.players.filter((p) => p.tournament_id !== tournamentId);
-    store.teams = store.teams.filter((t) => t.tournament_id !== tournamentId);
-    store.courts = store.courts.filter((c) => c.tournament_id !== tournamentId);
-    store.matches = store.matches.filter((m) => m.tournament_id !== tournamentId);
-    delete store.brandingConfigs[tournamentId];
+  if (access.isDemo) {
+    access.store.tournaments = access.store.tournaments.filter((t) => t.id !== tournamentId);
+    access.store.tournamentUsers = access.store.tournamentUsers.filter((u) => u.tournament_id !== tournamentId);
+    access.store.players = access.store.players.filter((p) => p.tournament_id !== tournamentId);
+    access.store.teams = access.store.teams.filter((t) => t.tournament_id !== tournamentId);
+    access.store.courts = access.store.courts.filter((c) => c.tournament_id !== tournamentId);
+    access.store.matches = access.store.matches.filter((m) => m.tournament_id !== tournamentId);
+    access.store.auditLogs = access.store.auditLogs.filter((log) => log.tournament_id !== tournamentId);
+    delete access.store.brandingConfigs[tournamentId];
   } else {
-    const supabase = await createClient();
-    const { error } = await supabase.from("tournaments").delete().eq("id", tournamentId);
-    if (error) console.error("Delete tournament failed:", error.code, error.message);
+    const { data: deleted, error } = await access.supabase
+      .from("tournaments")
+      .delete()
+      .eq("id", tournamentId)
+      .select("id")
+      .maybeSingle();
+    if (error) return { error: mapSupabaseWriteError(error, "Turnamen gagal dihapus.") };
+    if (!deleted) return { error: "Turnamen tidak terhapus. Periksa kembali akses Super Admin dan data turnamen." };
   }
 
   revalidatePath("/tournaments");
@@ -613,10 +620,12 @@ export async function deleteTournamentAction(formData: FormData) {
   revalidatePath("/dashboard");
   revalidatePath("/live-display");
   revalidatePath("/branding-studio");
+  revalidatePath(`/tournaments/${tournamentId}`);
 
   if (redirectTo === "/tournaments") {
     redirect("/tournaments");
   }
+  return { success: "Turnamen dan data terkait berhasil dihapus.", savedAt: Date.now() };
 }
 
 export async function deleteCourtAction(formData: FormData) {

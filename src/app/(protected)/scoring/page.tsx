@@ -12,7 +12,7 @@ export default async function ScoringPage() {
   const { profile, isDemo } = await requirePageSession("scoring");
   let matches: ScoringMatchItem[] = [];
   let courts: { id: string; tournament_id: string; label: string }[] = [];
-  let assignedCourts: { id: string; court_number: number; court_name: string; tournament_name: string }[] = [];
+  let assignedCourts: { id: string; tournament_id: string; court_number: number; court_name: string; tournament_name: string }[] = [];
   let refereeName = profile.displayName ?? "Referee";
 
   if (isDemo) {
@@ -47,6 +47,7 @@ export default async function ScoringPage() {
     const myCourts = accessibleCourts.filter((c) => c.assigned_referee === profile.id);
     assignedCourts = myCourts.map((c) => ({
       id: c.id,
+      tournament_id: c.tournament_id,
       court_number: c.court_number,
       court_name: c.court_name ?? `Court ${c.court_number}`,
       tournament_name: tMap.get(c.tournament_id) ?? "Tournament",
@@ -55,6 +56,7 @@ export default async function ScoringPage() {
     const assignedCourtIds = new Set(myCourts.map((c) => c.id));
 
     const filteredMatches = store.matches.filter((m) => {
+      if (m.bracket_round_index == null || m.status === "cancelled" || m.team_a_name.startsWith("Winner Match #") || m.team_b_name.startsWith("Winner Match #") || m.team_a_name === "BYE" || m.team_b_name === "BYE") return false;
       if (!accessibleIds.has(m.tournament_id)) return false;
       if (profile.role === "referee") {
         return Boolean(m.court_id && assignedCourtIds.has(m.court_id));
@@ -76,6 +78,8 @@ export default async function ScoringPage() {
         status: m.status,
         court_id: m.court_id,
         court_label: (m.court_id && courtMap.get(m.court_id)) || "Belum ada court",
+        referee_label: m.court_id ? (() => { const court = accessibleCourts.find((item) => item.id === m.court_id); return court?.assigned_referee ? store.refereeAccounts.find((referee) => referee.id === court.assigned_referee)?.full_name ?? null : null; })() : null,
+        scheduled_at: m.scheduled_at ?? null,
         team_a_name: m.team_a_name,
         team_b_name: m.team_b_name,
         winner_team: m.winner_team,
@@ -92,7 +96,11 @@ export default async function ScoringPage() {
         .order("court_number", { ascending: true }),
       supabase
         .from("matches")
-        .select("id, tournament_id, round_name, match_number, status, court_id, winner_team, scheduled_at, score_state, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, team_a:teams!matches_team_a_fkey(team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(team_name, category, player_a_id, player_b_id)")
+        .select("id, tournament_id, round_name, match_number, status, court_id, winner_team, scheduled_at, score_state, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, bracket_round_index, team_a:teams!matches_team_a_fkey(team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(team_name, category, player_a_id, player_b_id)")
+        .not("bracket_round_index", "is", null)
+        .not("team_a", "is", null)
+        .not("team_b", "is", null)
+        .neq("status", "cancelled")
         .order("match_number", { ascending: true }),
     ]);
 
@@ -111,11 +119,17 @@ export default async function ScoringPage() {
     const myCourts = cList.filter((c) => c.assigned_referee === profile.id);
     assignedCourts = myCourts.map((c) => ({
       id: c.id,
+      tournament_id: c.tournament_id,
       court_number: c.court_number,
       court_name: c.court_name ? String(c.court_name) : `Court ${c.court_number}`,
       tournament_name: tMap.get(c.tournament_id) ?? "Tournament",
     }));
     const assignedCourtIds = new Set(myCourts.map((c) => c.id));
+    const courtRefereeIds = [...new Set(cList.map((court) => court.assigned_referee).filter((value): value is string => Boolean(value)))];
+    const refereeProfiles = courtRefereeIds.length
+      ? await supabase.from("profiles").select("id, full_name").in("id", courtRefereeIds)
+      : { data: [], error: null };
+    const courtRefereeMap = new Map((refereeProfiles.data ?? []).map((referee) => [String(referee.id), String(referee.full_name ?? "Wasit")]));
 
     courts = cList.map((c) => ({
       id: c.id,
@@ -138,6 +152,7 @@ export default async function ScoringPage() {
       started_at: string | null;
       finished_at: string | null;
       timer_accumulated_ms: number | null;
+      bracket_round_index: number | null;
       team_a: { team_name: string; category: string | null; player_a_id: string | null; player_b_id: string | null }[] | { team_name: string; category: string | null; player_a_id: string | null; player_b_id: string | null } | null;
       team_b: { team_name: string; category: string | null; player_a_id: string | null; player_b_id: string | null }[] | { team_name: string; category: string | null; player_a_id: string | null; player_b_id: string | null } | null;
     }[];
@@ -159,6 +174,7 @@ export default async function ScoringPage() {
         status: String(m.status ?? "scheduled"),
         court_id: m.court_id ? String(m.court_id) : null,
         court_label: (m.court_id && cMap.get(String(m.court_id))) || "Belum ada court",
+        referee_label: m.court_id ? courtRefereeMap.get(cList.find((court) => court.id === m.court_id)?.assigned_referee ?? "") ?? null : null,
         scheduled_at: m.scheduled_at ? String(m.scheduled_at) : null,
         category: teamA?.category ?? teamB?.category ?? null,
         participant_format: teamA?.player_a_id && !teamA.player_b_id ? "solo" : "team",

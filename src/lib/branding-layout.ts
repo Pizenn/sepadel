@@ -37,7 +37,51 @@ export function upgradeBroadcastLayout(
   layout: LayoutName = "grid",
   sponsorIds: string[] = [],
 ): Array<Record<string, unknown>> {
-  if (input.some((layer) => layer.id === "partner-panel")) return input;
+  if (input.some((layer) => layer.id === "partner-panel")) {
+    const elements = input.map((layer) => ({ ...layer }));
+    for (let number = 1; number <= 4; number++) {
+      const id = `match-timer-${number}`;
+      const court = elements.find((layer) => layer.id === `court-${number}`);
+      if (!court) continue;
+      const x = Number(court.x ?? 0);
+      const y = Number(court.y ?? 0);
+      const width = Number(court.width ?? 0);
+      const height = Number(court.height ?? 0);
+      const existingTimer = elements.find((layer) => layer.id === id);
+      if (existingTimer) {
+        existingTimer.visible = true;
+        existingTimer.fontElement ??= "supportingInfo";
+        existingTimer.fontSize = Math.max(Number(existingTimer.fontSize ?? 0), 21);
+        continue;
+      }
+      elements.push({
+        id,
+        name: `Court ${number} elapsed time`,
+        type: "match-timer",
+        x: x + width * 0.64,
+        y: y + height * 0.12,
+        width: width * 0.30,
+        height: height * 0.18,
+        zIndex: 20 + number,
+        rotation: 0,
+        opacity: 1,
+        visible: true,
+        locked: false,
+        protected: true,
+        fontElement: "supportingInfo",
+        fontWeight: 400,
+        fontSize: 21,
+        textAlign: "right",
+        color: "#F4F2EC",
+        background: "transparent",
+        borderColor: "transparent",
+        borderWidth: 0,
+        borderRadius: 0,
+        assetId: null,
+      });
+    }
+    return elements;
+  }
   const elements = input.map((layer) => ({ ...layer })) as LayoutLayer[];
   const contentTop = 0.19;
   const contentHeight = 0.68;
@@ -75,7 +119,7 @@ export function upgradeBroadcastLayout(
     put(`players-${number}`, { x: box.x + box.width * 0.06, y: box.y + box.height * 0.37, width: box.width * 0.84, height: box.height * 0.16, zIndex: 24 + number, fontSize: 25 });
     put(`scoreboard-${number}`, { x: box.x + box.width * 0.06, y: box.y + box.height * 0.54, width: box.width * 0.84, height: box.height * 0.24, zIndex: 28 + number, fontSize: 40 });
     put(`support-${number}`, { x: box.x + box.width * 0.06, y: box.y + box.height * 0.81, width: box.width * 0.84, height: box.height * 0.10, zIndex: 32 + number, fontSize: 17 });
-    put(`match-timer-${number}`, { x: box.x + box.width * 0.64, y: box.y + box.height * 0.12, width: box.width * 0.30, height: box.height * 0.18, zIndex: 20 + number, fontWeight: 400, textAlign: "right", fontSize: 21, color: "#F4F2EC" });
+      put(`match-timer-${number}`, { x: box.x + box.width * 0.64, y: box.y + box.height * 0.12, width: box.width * 0.30, height: box.height * 0.18, zIndex: 20 + number, fontWeight: 400, textAlign: "right", fontSize: 21, color: "#F4F2EC", visible: true, fontElement: "supportingInfo" });
   });
 
   put("display-clock", { x: 0.79, y: 0.045, width: 0.17, height: 0.075, zIndex: 12, fontElement: "header", fontWeight: 600, fontSize: 30, color: "#151833", textAlign: "right" });

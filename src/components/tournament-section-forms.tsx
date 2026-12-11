@@ -114,7 +114,7 @@ export function AddPlayerForm({ tournamentId }: { tournamentId: string }) {
   return (
     <form ref={formRef} action={formAction} className="inline-crud-form">
       <input type="hidden" name="tournament_id" value={tournamentId} />
-      <select name="category" defaultValue="men_open" required disabled={pending} aria-label="Kategori pemain">
+      <select name="category" defaultValue="mixed_open" required disabled={pending} aria-label="Kategori pemain">
         <option value="men_open">{"Men's Open"}</option>
         <option value="women_open">{"Women's Open"}</option>
         <option value="mixed_open">Mixed Open</option>
@@ -147,7 +147,7 @@ export function AddTeamForm({
   players: { id: string; full_name: string; category: string | null }[];
 }) {
   const [state, formAction, pending] = useActionState(createTeamAction, initialFeedback);
-  const [category, setCategory] = useState("men_open");
+  const [category, setCategory] = useState("mixed_open");
   const [participantFormat, setParticipantFormat] = useState<"solo" | "team">("team");
   const [playerAId, setPlayerAId] = useState("");
   const [playerBId, setPlayerBId] = useState("");
@@ -511,11 +511,11 @@ export function CreateRefereeAccountForm({
   }, [state.success, state.savedAt]);
 
   return (
-    <form ref={formRef} action={formAction} className="match-schedule-form">
+    <form ref={formRef} action={formAction} className="match-schedule-form referee-account-form">
       <div className="form-header-inline">
         <span className="section-overline">SUPER ADMIN · BUAT AKUN LOGIN WASIT</span>
       </div>
-      <div className="match-schedule-grid">
+      <div className="match-schedule-grid referee-account-grid">
         <label>
           <span>Nama Lengkap Wasit *</span>
           <input name="full_name" type="text" placeholder="Contoh: Andi Wijaya" maxLength={80} required disabled={pending} />

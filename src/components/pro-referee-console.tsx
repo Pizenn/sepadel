@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { updateMatchScoreAction } from "@/app/actions/matches";
 import { MatchDurationBadge } from "@/components/match-duration-badge";
 import { formatPointDisplay } from "@/lib/padel/scoring";
+import { createClient } from "@/lib/supabase/client";
 import type { ScoringMatchItem } from "@/components/match-scoring-console";
 
 function notifyLiveDisplayTabs(tournamentId: string) {
@@ -25,17 +26,52 @@ export function ProRefereeConsole({
   matches,
 }: {
   refereeName: string;
-  assignedCourts: { id: string; court_number: number; court_name: string; tournament_name: string }[];
+  assignedCourts: { id: string; tournament_id: string; court_number: number; court_name: string; tournament_name: string }[];
   matches: ScoringMatchItem[];
   isDemo: boolean;
 }) {
+  const searchParams = useSearchParams();
+  const requestedMatchId = searchParams.get("match");
+  const tournamentIdsKey = [...new Set([
+    ...matches.map((match) => match.tournament_id),
+    ...assignedCourts.map((court) => court.tournament_id),
+  ])].join(",");
   const [selectedId, setSelectedId] = useState<string>(
-    matches.find((m) => m.status === "live")?.id ?? matches[0]?.id ?? "",
+    (requestedMatchId && matches.some((match) => match.id === requestedMatchId) ? requestedMatchId : null)
+      ?? matches.find((m) => m.status === "live")?.id
+      ?? matches.find((m) => m.status === "scheduled")?.id
+      ?? matches[0]?.id
+      ?? "",
   );
   const [pending, startTransition] = useTransition();
   const router = useRouter();
 
-  const activeMatch = matches.find((m) => m.id === selectedId) ?? matches[0] ?? null;
+  useEffect(() => {
+    if (!tournamentIdsKey) return;
+    let channel: ReturnType<ReturnType<typeof createClient>["channel"]> | null = null;
+    const supabase = createClient();
+    const refresh = () => router.refresh();
+    const timer = window.setInterval(refresh, 1800);
+    channel = supabase.channel(`referee-scoring:${tournamentIdsKey}`);
+    for (const tournamentId of tournamentIdsKey.split(",")) {
+      channel
+        .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+        .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+        .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh);
+    }
+    channel.subscribe();
+    return () => {
+      window.clearInterval(timer);
+      if (channel) void supabase.removeChannel(channel);
+    };
+  }, [router, tournamentIdsKey]);
+
+  const activeMatch = (requestedMatchId ? matches.find((match) => match.id === requestedMatchId) : null)
+    ?? matches.find((m) => m.id === selectedId)
+    ?? matches.find((match) => match.status === "live")
+    ?? matches.find((match) => match.status === "scheduled")
+    ?? matches[0]
+    ?? null;
 
   function sendOp(op: string, extra?: Record<string, string>) {
     if (!activeMatch) return;

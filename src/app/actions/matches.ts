@@ -5,6 +5,7 @@ import { requireActiveSession } from "@/lib/auth/authorization";
 import { isTournamentId } from "@/lib/auth/tournaments";
 import { createClient } from "@/lib/supabase/server";
 import { addDemoAuditLog, getDemoStore } from "@/lib/demo/store";
+import { readLiveDisplayMatchIds, withLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
 import {
   awardPoint,
   createInitialScoreState,
@@ -163,6 +164,7 @@ export async function createMatchAction(
   }
 
   revalidatePath(`/tournaments/${tournamentId}/matches`);
+  revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
   revalidatePath("/scoring");
   revalidatePath("/live-display");
   return { success: `Match ${matchNumberRaw} berhasil dijadwalkan.`, savedAt: Date.now() };
@@ -216,6 +218,12 @@ export async function updateMatchScoreAction(formData: FormData) {
     const match = store.matches.find((m) => m.id === matchId && m.tournament_id === tournamentId);
     if (!match) return;
 
+    if (op === "start_live") {
+      const hasParticipants = [match.team_a_name, match.team_b_name].every((name) => name && name !== "BYE" && name !== "Menunggu peserta" && !name.startsWith("Winner Match #"));
+      const courtAlreadyLive = store.matches.some((other) => other.id !== match.id && other.court_id === match.court_id && (other.status === "live" || other.status === "paused"));
+      if (match.status !== "scheduled" || !match.court_id || !hasParticipants || courtAlreadyLive) return;
+    }
+
     if (profile.role === "referee") {
       const assignedCourt = store.courts.find(
         (c) => c.id === match.court_id && c.assigned_referee === profile.id,
@@ -237,6 +245,13 @@ export async function updateMatchScoreAction(formData: FormData) {
 
     if (op === "start_live") {
       match.status = "live";
+      if (!match.referee_name_at_start) {
+        const assignedReferee = store.courts.find((court) => court.id === match.court_id)?.assigned_referee ?? null;
+        match.referee_id_at_start = assignedReferee;
+        match.referee_name_at_start = assignedReferee
+          ? store.refereeAccounts.find((referee) => referee.id === assignedReferee)?.full_name ?? "Belum ditetapkan"
+          : "Belum ditetapkan";
+      }
       startTimerIfNeeded();
       addDemoAuditLog(tournamentId, profile.role, "MATCH_LIVE", `Match ${match.match_number} dimulai (LIVE).`);
     } else if (op === "pause_timer") {
@@ -257,10 +272,24 @@ export async function updateMatchScoreAction(formData: FormData) {
         };
       }
     } else if (op === "point_a") {
+      if (match.status === "scheduled" && !match.referee_name_at_start) {
+        const assignedReferee = store.courts.find((court) => court.id === match.court_id)?.assigned_referee ?? null;
+        match.referee_id_at_start = assignedReferee;
+        match.referee_name_at_start = assignedReferee
+          ? store.refereeAccounts.find((referee) => referee.id === assignedReferee)?.full_name ?? "Belum ditetapkan"
+          : "Belum ditetapkan";
+      }
       match.status = "live";
       startTimerIfNeeded();
       match.score = awardPoint(match.score, "A");
     } else if (op === "point_b") {
+      if (match.status === "scheduled" && !match.referee_name_at_start) {
+        const assignedReferee = store.courts.find((court) => court.id === match.court_id)?.assigned_referee ?? null;
+        match.referee_id_at_start = assignedReferee;
+        match.referee_name_at_start = assignedReferee
+          ? store.refereeAccounts.find((referee) => referee.id === assignedReferee)?.full_name ?? "Belum ditetapkan"
+          : "Belum ditetapkan";
+      }
       match.status = "live";
       startTimerIfNeeded();
       match.score = awardPoint(match.score, "B");
@@ -348,12 +377,20 @@ export async function updateMatchScoreAction(formData: FormData) {
 
   const supabase = await createClient();
   const { data: match, error: readError } = await supabase.from("matches")
-    .select("id, match_number, status, score_state, state_version, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, timer_paused_at, next_match_id, next_match_side, team_a:teams!matches_team_a_fkey(id, team_name), team_b:teams!matches_team_b_fkey(id, team_name)")
+    .select("id, match_number, status, court_id, score_state, state_version, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, timer_paused_at, next_match_id, next_match_side, team_a:teams!matches_team_a_fkey(id, team_name), team_b:teams!matches_team_b_fkey(id, team_name)")
     .eq("id", matchId).eq("tournament_id", tournamentId).maybeSingle();
   if (readError || !match) return;
   if (profile.role === "referee" && !["scheduled", "live", "paused"].includes(match.status) && !(op === "undo" && match.status === "completed")) return;
   const teamA = (Array.isArray(match.team_a) ? match.team_a[0] : match.team_a) as { id: string; team_name: string } | null;
   const teamB = (Array.isArray(match.team_b) ? match.team_b[0] : match.team_b) as { id: string; team_name: string } | null;
+
+  if (op === "start_live") {
+    if (match.status !== "scheduled" || !match.court_id || !teamA || !teamB) return;
+    const { data: courtMatch } = await supabase.from("matches").select("id")
+      .eq("tournament_id", tournamentId).eq("court_id", match.court_id)
+      .in("status", ["live", "paused"]).neq("id", matchId).limit(1).maybeSingle();
+    if (courtMatch) return;
+  }
 
   const score = (match.score_state ?? createInitialScoreState({
     scoringMode: match.scoring_mode === "advantage" ? "advantage" : "golden_point",
@@ -464,9 +501,131 @@ export async function updateMatchScoreAction(formData: FormData) {
   }
 
   revalidatePath(`/tournaments/${tournamentId}/matches`);
+  revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
   revalidatePath("/scoring");
   revalidatePath("/live-display");
   revalidatePath("/dashboard");
+}
+
+export async function setLiveDisplayMatchesAction(formData: FormData) {
+  const { profile, isDemo } = await requireActiveSession();
+  if (!canScheduleRole(profile.role)) return;
+
+  const tournamentId = String(formData.get("tournament_id") ?? "");
+  const mode = String(formData.get("mode") ?? "match");
+  let requestedIds: string[] = [];
+  try {
+    const parsed = JSON.parse(String(formData.get("display_match_ids") ?? "[]")) as unknown;
+    if (Array.isArray(parsed)) requestedIds = [...new Set(parsed.filter((id): id is string => typeof id === "string"))];
+  } catch {
+    return;
+  }
+  if (!tournamentId || !requestedIds.length || requestedIds.length > 512 || !["match", "round"].includes(mode)) return;
+
+  let nextIds = requestedIds;
+  if (isDemo) {
+    const store = getDemoStore();
+    const isMember = profile.role === "super_admin" || store.tournamentUsers.some(
+      (member) => member.tournament_id === tournamentId && member.user_id === profile.id && member.role === profile.role,
+    );
+    if (!isMember) return;
+    const eligible = store.matches.filter((match) =>
+      requestedIds.includes(match.id)
+      && match.tournament_id === tournamentId
+      && match.status === "scheduled"
+      && Boolean(match.court_id)
+      && [match.team_a_name, match.team_b_name].every((name) => name && name !== "BYE" && name !== "Menunggu peserta" && !name.startsWith("Winner Match #")),
+    );
+    if (eligible.length !== requestedIds.length) return;
+    if (mode === "round") {
+      const category = String(formData.get("category") ?? "");
+      const previousRound = Number(formData.get("previous_round_index"));
+      const targetRound = Number(formData.get("round_index"));
+      if (!category || !Number.isInteger(targetRound) || targetRound < 0) return;
+      if (targetRound > 0) {
+        if (!Number.isInteger(previousRound) || targetRound !== previousRound + 1) return;
+        const previousMatches = store.matches.filter((match) => match.tournament_id === tournamentId && match.bracket_round_index === previousRound && (match.category ?? "") === category);
+        if (!previousMatches.length || previousMatches.some((match) => !["completed", "cancelled"].includes(match.status))) return;
+      }
+      if (eligible.some((match) => match.bracket_round_index !== targetRound || (match.category ?? "") !== category)) return;
+    }
+    const currentConfig = store.brandingConfigs[tournamentId];
+    let config: unknown = {};
+    try { config = currentConfig ? JSON.parse(currentConfig) : {}; } catch { /* Recover from invalid saved branding JSON. */ }
+    const existingIds = readLiveDisplayMatchIds(config);
+    const stillUpcomingIds = new Set(store.matches
+      .filter((match) => match.tournament_id === tournamentId
+        && match.status === "scheduled"
+        && Boolean(match.court_id)
+        && Boolean(match.team_a_name && match.team_b_name)
+        && match.team_a_name !== "BYE" && match.team_b_name !== "BYE"
+        && match.team_a_name !== "Menunggu peserta" && match.team_b_name !== "Menunggu peserta"
+        && !match.team_a_name.startsWith("Winner Match #") && !match.team_b_name.startsWith("Winner Match #"))
+      .map((match) => match.id));
+    nextIds = [...new Set([...existingIds.filter((id) => stillUpcomingIds.has(id)), ...requestedIds])];
+    store.brandingConfigs[tournamentId] = JSON.stringify(withLiveDisplayMatchIds(config, nextIds));
+    addDemoAuditLog(tournamentId, profile.role, "DISPLAY_MATCH_SELECTED", `${requestedIds.length} pertandingan dipilih untuk Upcoming Next di display.`);
+  } else {
+    const supabase = await createClient();
+    const { data: eligibleMatches, error: matchesError } = await supabase
+      .from("matches")
+      .select("id, status, court_id, team_a, team_b, bracket_category, bracket_round_index")
+      .eq("tournament_id", tournamentId)
+      .in("id", requestedIds);
+    if (matchesError || !eligibleMatches || eligibleMatches.length !== requestedIds.length) return;
+    const readyMatches = eligibleMatches.filter((match) => match.status === "scheduled" && match.court_id && match.team_a && match.team_b);
+    if (readyMatches.length !== requestedIds.length) return;
+
+    const { data: currentBranding, error: brandingError } = await supabase.from("event_branding").select("config").eq("tournament_id", tournamentId).maybeSingle();
+    if (brandingError) return;
+    const existingIds = readLiveDisplayMatchIds(currentBranding?.config);
+    const existingSelection = existingIds.length
+      ? await supabase.from("matches").select("id, status, court_id, team_a, team_b").eq("tournament_id", tournamentId).in("id", existingIds.slice(0, 512))
+      : { data: [], error: null };
+    if (existingSelection.error) return;
+    const stillUpcomingIds = (existingSelection.data ?? [])
+      .filter((match) => match.status === "scheduled" && match.court_id && match.team_a && match.team_b)
+      .map((match) => String(match.id));
+
+    if (mode === "round") {
+      const category = String(formData.get("category") ?? "");
+      const previousRound = Number(formData.get("previous_round_index"));
+      const targetRound = Number(formData.get("round_index"));
+      if (!category || !Number.isInteger(targetRound) || targetRound < 0) return;
+      if (targetRound > 0) {
+        if (!Number.isInteger(previousRound) || targetRound !== previousRound + 1) return;
+        const { data: previousMatches, error: previousError } = await supabase
+          .from("matches").select("status")
+          .eq("tournament_id", tournamentId).eq("bracket_category", category).eq("bracket_round_index", previousRound);
+        if (previousError || !previousMatches?.length || previousMatches.some((match) => !["completed", "cancelled"].includes(match.status))) return;
+      }
+      if (readyMatches.some((match) => match.bracket_round_index !== targetRound || match.bracket_category !== category)) return;
+      const { data: targetMatches, error: targetError } = await supabase
+        .from("matches").select("id, status, court_id, team_a, team_b")
+        .eq("tournament_id", tournamentId).eq("bracket_category", category).eq("bracket_round_index", targetRound);
+      if (targetError) return;
+      const expectedIds = (targetMatches ?? [])
+        .filter((match) => match.status === "scheduled" && match.court_id && match.team_a && match.team_b)
+        .map((match) => String(match.id)).sort();
+      if (expectedIds.length !== requestedIds.length || expectedIds.some((id, index) => id !== [...requestedIds].sort()[index])) return;
+    }
+
+    nextIds = [...new Set([...stillUpcomingIds, ...requestedIds])];
+    const nextConfig = withLiveDisplayMatchIds(currentBranding?.config, nextIds);
+    const { error: saveError } = await supabase.from("event_branding").upsert({
+      tournament_id: tournamentId,
+      config: nextConfig,
+      updated_by: profile.id,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "tournament_id" });
+    if (saveError) {
+      console.error("Save live display match selection failed:", saveError.code, saveError.message);
+      return;
+    }
+  }
+
+  revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
+  revalidatePath("/live-display");
 }
 
 export async function assignMatchCourtAction(formData: FormData) {
@@ -548,12 +707,26 @@ export async function generateKnockoutBracketAction(
   const scoringMode: ScoringMode = formData.get("scoring_mode") === "advantage" ? "advantage" : "golden_point";
   const setsToWin: 1 | 2 = formData.get("sets_to_win") === "1" ? 1 : 2;
   const replaceExisting = formData.get("replace_existing") === "true";
+  const firstMatchAtInput = String(formData.get("first_match_at") ?? "").trim();
+  const timezoneOffsetMinutes = Number(formData.get("timezone_offset_minutes"));
+  const matchIntervalMinutes = Number(formData.get("match_interval_minutes"));
+  const firstMatchAtBase = firstMatchAtInput ? new Date(`${firstMatchAtInput}${firstMatchAtInput.length === 16 ? ":00" : ""}Z`) : null;
+  const firstMatchAt = firstMatchAtBase && Number.isFinite(timezoneOffsetMinutes)
+    ? new Date(firstMatchAtBase.getTime() + timezoneOffsetMinutes * 60_000)
+    : null;
   const participantIds = [...new Set(formData.getAll("participant_ids").map((value) => String(value).trim()).filter(Boolean))];
   if (participantIds.length < 2) return { error: "Kategori ini membutuhkan minimal dua peserta." };
+  if (!firstMatchAt || Number.isNaN(firstMatchAt.getTime()) || Math.abs(timezoneOffsetMinutes) > 840 || firstMatchAt.getTime() < Date.now()) {
+    return { error: "Pilih waktu match pertama yang valid dan belum berlalu." };
+  }
+  if (![60, 90, 120].includes(matchIntervalMinutes)) return { error: "Pilih interval jadwal match yang valid." };
 
   type Entrant = { id: string; team_name: string; category: string | null };
+  type ExistingSchedule = { id: string; match_number: number | null; bracket_round_index?: number | null; bracket_category?: string | null; category?: string | null; status?: string; court_id?: string | null; scheduled_at?: string | null };
+  type ScheduleCourt = { id: string; court_number: number; court_name: string; referee_id: string; referee_name: string };
   let entrants: Entrant[] = [];
-  let existingMatches: { id: string; match_number: number | null; bracket_round_index?: number | null; bracket_category?: string | null; category?: string | null }[] = [];
+  let existingMatches: ExistingSchedule[] = [];
+  let scheduleCourts: ScheduleCourt[] = [];
   let store: ReturnType<typeof getDemoStore> | null = null;
   let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
 
@@ -574,22 +747,29 @@ export async function generateKnockoutBracketAction(
       const team = requested.find((item) => item.id === id)!;
       return { id: team.id, team_name: team.team_name, category: team.category };
     });
-    existingMatches = store.matches.filter((match) => match.tournament_id === tournamentId).map((match) => ({ id: match.id, match_number: match.match_number, bracket_round_index: match.bracket_round_index, category: match.category }));
+    const refereeAccounts = new Map(store.refereeAccounts.filter((referee) => referee.is_active).map((referee) => [referee.id, referee.full_name]));
+    scheduleCourts = store.courts
+      .filter((court) => court.tournament_id === tournamentId && court.is_active && court.assigned_referee && refereeAccounts.has(court.assigned_referee))
+      .sort((a, b) => a.court_number - b.court_number)
+      .map((court) => ({ id: court.id, court_number: court.court_number, court_name: court.court_name ?? `Court ${court.court_number}`, referee_id: court.assigned_referee!, referee_name: refereeAccounts.get(court.assigned_referee!)! }));
+    existingMatches = store.matches.filter((match) => match.tournament_id === tournamentId).map((match) => ({ id: match.id, match_number: match.match_number, bracket_round_index: match.bracket_round_index, category: match.category, status: match.status, court_id: match.court_id, scheduled_at: match.scheduled_at }));
     const hasExistingBracket = existingMatches.some((match) => match.bracket_round_index != null && normalizeCategory(match.category ?? null) === normalizeCategory(category));
     if (hasExistingBracket && !replaceExisting) return { error: "Bracket kategori ini sudah ada. Centang opsi ganti bracket jika ingin menyusunnya ulang." };
     if (replaceExisting) {
       store.matches = store.matches.filter((match) =>
         !(match.tournament_id === tournamentId && match.bracket_round_index != null && normalizeCategory(match.category ?? null) === normalizeCategory(category)),
       );
-      existingMatches = store.matches.filter((match) => match.tournament_id === tournamentId).map((match) => ({ id: match.id, match_number: match.match_number, bracket_round_index: match.bracket_round_index, category: match.category }));
+      existingMatches = store.matches.filter((match) => match.tournament_id === tournamentId).map((match) => ({ id: match.id, match_number: match.match_number, bracket_round_index: match.bracket_round_index, category: match.category, status: match.status, court_id: match.court_id, scheduled_at: match.scheduled_at }));
     }
   } else {
     supabase = await createClient();
-    const [teamsResult, matchesResult] = await Promise.all([
+    const [teamsResult, matchesResult, courtsResult] = await Promise.all([
       supabase.from("teams").select("id, team_name, category").eq("tournament_id", tournamentId).in("id", participantIds),
-      supabase.from("matches").select("id, match_number, bracket_round_index, bracket_category").eq("tournament_id", tournamentId),
+      supabase.from("matches").select("id, match_number, bracket_round_index, bracket_category, status, court_id, scheduled_at").eq("tournament_id", tournamentId),
+      supabase.from("courts").select("id, court_number, court_name, assigned_referee, is_active").eq("tournament_id", tournamentId).eq("is_active", true).not("assigned_referee", "is", null).order("court_number", { ascending: true }),
     ]);
     if (teamsResult.error || teamsResult.data?.length !== participantIds.length) return { error: "Ada peserta yang tidak terdaftar pada turnamen ini." };
+    if (matchesResult.error) return { error: "Jadwal turnamen tidak dapat dimuat untuk mencegah bentrok court." };
     if ((teamsResult.data ?? []).some((team) => normalizeCategory(team.category) !== normalizeCategory(category))) {
       return { error: "Seluruh peserta harus berasal dari kategori yang sama." };
     }
@@ -597,7 +777,24 @@ export async function generateKnockoutBracketAction(
       const team = teamsResult.data!.find((item) => item.id === id)!;
       return { id: team.id, team_name: team.team_name, category: team.category };
     });
-    existingMatches = (matchesResult.data ?? []) as { id: string; match_number: number | null; bracket_round_index: number | null; bracket_category: string | null }[];
+    existingMatches = (matchesResult.data ?? []) as ExistingSchedule[];
+    const refereeIds = [...new Set((courtsResult.data ?? []).map((court) => String(court.assigned_referee)).filter(Boolean))];
+    const refereeResult = refereeIds.length
+      ? await supabase.from("profiles").select("id, full_name, is_active, role, approval_status").in("id", refereeIds)
+      : { data: [], error: null };
+    if (courtsResult.error || refereeResult.error) return { error: "Court atau data wasit tidak dapat dimuat untuk penjadwalan otomatis." };
+    const refereeMap = new Map((refereeResult.data ?? [])
+      .filter((referee) => referee.is_active && referee.role === "referee" && referee.approval_status === "approved")
+      .map((referee) => [String(referee.id), String(referee.full_name ?? "Wasit")]));
+    scheduleCourts = (courtsResult.data ?? [])
+      .filter((court) => refereeMap.has(String(court.assigned_referee)))
+      .map((court) => ({
+        id: String(court.id),
+        court_number: Number(court.court_number),
+        court_name: String(court.court_name ?? `Court ${court.court_number}`),
+        referee_id: String(court.assigned_referee),
+        referee_name: refereeMap.get(String(court.assigned_referee))!,
+      }));
     const hasExistingBracket = existingMatches.some((match) => match.bracket_round_index != null && normalizeCategory(match.bracket_category ?? null) === normalizeCategory(category));
     if (hasExistingBracket && !replaceExisting) return { error: "Bracket kategori ini sudah ada. Centang opsi ganti bracket jika ingin menyusunnya ulang." };
 
@@ -609,9 +806,13 @@ export async function generateKnockoutBracketAction(
         console.error("Replace bracket failed:", error.code, error.message);
         return { error: "Bracket lama tidak dapat diganti. Periksa kebijakan database." };
       }
-      const { data } = await supabase.from("matches").select("id, match_number, bracket_round_index, bracket_category").eq("tournament_id", tournamentId);
-      existingMatches = (data ?? []) as { id: string; match_number: number | null; bracket_round_index: number | null; bracket_category: string | null }[];
+      const { data } = await supabase.from("matches").select("id, match_number, bracket_round_index, bracket_category, status, court_id, scheduled_at").eq("tournament_id", tournamentId);
+      existingMatches = (data ?? []) as ExistingSchedule[];
     }
+  }
+
+  if (scheduleCourts.length === 0) {
+    return { error: "Tentukan minimal satu court aktif beserta wasit resminya sebelum generate bracket." };
   }
 
   const bracketSize = 2 ** Math.ceil(Math.log2(entrants.length));
@@ -645,6 +846,7 @@ export async function generateKnockoutBracketAction(
     match_number: number;
     status: string;
     court_id: string | null;
+    scheduled_at: string | null;
     winner_team: string | null;
     score: ReturnType<typeof createInitialScoreState>;
     timing: { startedAtMs: number | null; accumulatedMs: number; isRunning: boolean; endedAtMs: number | null };
@@ -682,6 +884,7 @@ export async function generateKnockoutBracketAction(
         match_number: roundNumbers[roundIndex][slot],
         status: "scheduled",
         court_id: null,
+        scheduled_at: null,
         winner_team: null,
         score: createInitialScoreState({ scoringMode, setsToWin }),
         timing: { startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null },
@@ -706,7 +909,9 @@ export async function generateKnockoutBracketAction(
       const hasA = Boolean(match.team_a_id);
       const hasB = Boolean(match.team_b_id);
       if (!hasA && !hasB) {
-        match.status = "cancelled";
+        // Empty first-round slots are unused byes; later rounds must remain
+        // scheduled so feeder winners can advance into them.
+        match.status = roundIndex === 0 ? "cancelled" : "scheduled";
         continue;
       }
       if (hasA === hasB) continue;
@@ -733,6 +938,54 @@ export async function generateKnockoutBracketAction(
     }
   }
 
+  const slotDurationMs = matchIntervalMinutes * 60_000;
+  const busySlots = new Map(scheduleCourts.map((court) => [court.id, [] as { start: number; end: number }[]]));
+  const nowMs = Date.now();
+  for (const existing of existingMatches) {
+    if (!existing.court_id || !busySlots.has(existing.court_id) || ["completed", "cancelled"].includes(existing.status ?? "")) continue;
+    const start = existing.status === "live" || existing.status === "paused"
+      ? nowMs
+      : existing.scheduled_at && Number.isFinite(Date.parse(existing.scheduled_at))
+        ? Date.parse(existing.scheduled_at)
+        : firstMatchAt.getTime();
+    busySlots.get(existing.court_id)!.push({ start, end: start + slotDurationMs });
+  }
+  for (const slots of busySlots.values()) slots.sort((a, b) => a.start - b.start);
+
+  const findFreeStart = (courtId: string, requestedStart: number) => {
+    let candidate = requestedStart;
+    for (const slot of busySlots.get(courtId) ?? []) {
+      if (candidate + slotDurationMs <= slot.start) break;
+      if (candidate < slot.end && candidate + slotDurationMs > slot.start) candidate = slot.end;
+    }
+    return candidate;
+  };
+
+  let roundStart = firstMatchAt.getTime();
+  for (const round of rounds) {
+    const scheduledMatches = round.filter((match) => match.status === "scheduled");
+    for (let offset = 0; offset < scheduledMatches.length; offset += scheduleCourts.length) {
+      const wave = scheduledMatches.slice(offset, offset + scheduleCourts.length);
+      const usedCourtIds = new Set<string>();
+      let waveEnd = roundStart;
+      for (const match of wave) {
+        const court = scheduleCourts
+          .filter((item) => !usedCourtIds.has(item.id))
+          .map((item) => ({ item, start: findFreeStart(item.id, roundStart) }))
+          .sort((a, b) => a.start - b.start || a.item.court_number - b.item.court_number)[0];
+        if (!court) return { error: "Tidak cukup court berwasit untuk menyusun jadwal bracket." };
+        match.court_id = court.item.id;
+        match.scheduled_at = new Date(court.start).toISOString();
+        usedCourtIds.add(court.item.id);
+        const end = court.start + slotDurationMs;
+        busySlots.get(court.item.id)!.push({ start: court.start, end });
+        busySlots.get(court.item.id)!.sort((a, b) => a.start - b.start);
+        waveEnd = Math.max(waveEnd, end);
+      }
+      roundStart = waveEnd;
+    }
+  }
+
   const createdMatches = rounds.flat();
   if (store) {
     const demoRows = createdMatches.map((match) => ({
@@ -743,6 +996,7 @@ export async function generateKnockoutBracketAction(
       category,
       status: match.status,
       court_id: match.court_id,
+      scheduled_at: match.scheduled_at,
       team_a_name: match.team_a_name ?? match.placeholder_a ?? "BYE",
       team_b_name: match.team_b_name ?? match.placeholder_b ?? "BYE",
       winner_team: match.winner_team,
@@ -765,6 +1019,7 @@ export async function generateKnockoutBracketAction(
       match_number: match.match_number,
       status: match.status,
       court_id: match.court_id,
+      scheduled_at: match.scheduled_at,
       team_a: match.team_a_id,
       team_b: match.team_b_id,
       winner_team: match.winner_team,

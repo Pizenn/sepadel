@@ -1,6 +1,11 @@
 "use client";
 
+import { useEffect } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { groupBracketRounds, type BracketNodeMatch } from "@/lib/padel/bracket";
+import { setLiveDisplayMatchesAction } from "@/app/actions/matches";
+import { createClient } from "@/lib/supabase/client";
 
 const labels: Record<string, string> = {
   men_open: "Men's Open",
@@ -16,13 +21,36 @@ export function TournamentBracketTree({
   title = "MAIN DRAW KNOCKOUT BRACKET",
   subtitle = "Pemenang otomatis melaju ke babak berikutnya hingga Final",
   compact = false,
+  canManageDisplay = false,
+  tournamentId,
+  displayMatchIds = [],
 }: {
   matches: BracketNodeMatch[];
   title?: string;
   subtitle?: string;
   compact?: boolean;
+  canManageDisplay?: boolean;
+  tournamentId?: string;
+  displayMatchIds?: string[];
 }) {
+  const router = useRouter();
   const categories = [...new Set(matches.map((match) => match.category ?? "__uncategorized__"))];
+
+  useEffect(() => {
+    if (!tournamentId) return;
+    const refresh = () => router.refresh();
+    const timer = window.setInterval(refresh, 2500);
+    const supabase = createClient();
+    const channel = supabase.channel(`bracket-sync:${tournamentId}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+      .subscribe();
+    return () => {
+      window.clearInterval(timer);
+      void supabase.removeChannel(channel);
+    };
+  }, [router, tournamentId]);
 
   if (categories.length === 0) {
     return (
@@ -63,12 +91,34 @@ export function TournamentBracketTree({
               <div className="maindraw-tree">
                 {rounds.map((round, roundPos) => {
                   const hasNext = roundPos < rounds.length - 1;
+                  const previousRound = rounds[roundPos - 1];
+                  const previousRoundComplete = Boolean(previousRound?.matches.length)
+                    && previousRound!.matches.every((match) => match.status === "completed" || match.status === "cancelled");
+                  const canShowRound = round.roundIndex === 0 || previousRoundComplete;
+                  const readyMatchesInRound = round.matches.filter((match) =>
+                    match.status === "scheduled"
+                    && match.court_label !== "TBD"
+                    && [match.team_a_name, match.team_b_name].every((name) => name && name !== "BYE" && name !== "Menunggu peserta" && !name.startsWith("Winner Match #")),
+                  );
                   const pairGroups: BracketNodeMatch[][] = [];
                   for (let index = 0; index < round.matches.length; index += 2) pairGroups.push(round.matches.slice(index, index + 2));
 
                   return (
                     <div key={round.roundIndex} className="maindraw-round-col">
-                      <div className="maindraw-round-title">{round.roundTitle}</div>
+                      <div className="maindraw-round-title-wrap">
+                        <div className="maindraw-round-title">{round.roundTitle}</div>
+                        {canManageDisplay && tournamentId && canShowRound && readyMatchesInRound.length > 0 && (
+                          <form action={setLiveDisplayMatchesAction} className="maindraw-round-display-form">
+                            <input type="hidden" name="tournament_id" value={tournamentId} />
+                            <input type="hidden" name="mode" value="round" />
+                            <input type="hidden" name="category" value={category} />
+                            <input type="hidden" name="previous_round_index" value={previousRound?.roundIndex ?? ""} />
+                            <input type="hidden" name="round_index" value={round.roundIndex} />
+                            <input type="hidden" name="display_match_ids" value={JSON.stringify(readyMatchesInRound.map((match) => match.id))} />
+                            <button type="submit" className="maindraw-round-display-button">↪ Tampilkan Semua Match Babak Ini</button>
+                          </form>
+                        )}
+                      </div>
                       <div className="maindraw-round-slots">
                         {pairGroups.map((pair, pairIndex) => (
                           <div key={`pair-${round.roundIndex}-${pairIndex}`} className={`maindraw-pair ${hasNext && pair.length === 2 ? "with-connector" : ""}`}>
@@ -76,14 +126,23 @@ export function TournamentBracketTree({
                               const winA = Boolean(match.winner_team && match.winner_team === match.team_a_name);
                               const winB = Boolean(match.winner_team && match.winner_team === match.team_b_name);
                               const isScheduled = match.status === "scheduled";
+                              const hasParticipants = [match.team_a_name, match.team_b_name].every((name) => name && name !== "BYE" && name !== "Menunggu peserta" && !name.startsWith("Winner Match #"));
+                              const isDisplaySelected = displayMatchIds.includes(match.id);
+                              const isUpcoming = isScheduled && hasParticipants && isDisplaySelected;
                               return (
                                 <article key={match.id} className={`maindraw-match status-${match.status}`}>
                                   <div className="maindraw-match-meta">
                                     <span>#{match.match_number ?? "-"} · {match.court_label}</span>
-                                    <em className={`maindraw-pill ${match.status}`}>
-                                      {match.status === "completed" ? "FINAL" : match.status === "live" ? "● LIVE" : match.status === "cancelled" ? "BYE" : "0-0"}
+                                    <em className={`maindraw-pill ${isUpcoming ? "upcoming" : match.status}`}>
+                                      {match.status === "completed" ? "FINAL" : match.status === "live" ? "● LIVE" : match.status === "cancelled" ? "BYE" : isUpcoming ? "UPCOMING NEXT" : hasParticipants ? "SCHEDULED" : "MENUNGGU PESERTA"}
                                     </em>
                                   </div>
+                                  {(match.referee_label || match.scheduled_at) && (
+                                    <div className="maindraw-schedule-meta">
+                                      {match.referee_label ? `Wasit: ${match.referee_label}` : "Wasit belum ditetapkan"}
+                                      {match.scheduled_at ? ` · ${new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta" }).format(Date.parse(match.scheduled_at))} WIB` : ""}
+                                    </div>
+                                  )}
                                   <div className={`maindraw-team-row ${winA ? "is-winner" : ""}`}>
                                     <span className="maindraw-team-name" title={match.team_a_name}>{match.team_a_name}</span>
                                     <span className={`maindraw-score-box ${isScheduled ? "is-zero" : ""}`}>{isScheduled ? "0" : match.score_a_display}</span>
@@ -92,6 +151,23 @@ export function TournamentBracketTree({
                                     <span className="maindraw-team-name" title={match.team_b_name}>{match.team_b_name}</span>
                                     <span className={`maindraw-score-box ${isScheduled ? "is-zero" : ""}`}>{isScheduled ? "0" : match.score_b_display}</span>
                                   </div>
+                                  {canManageDisplay && tournamentId && hasParticipants && match.status !== "cancelled" && (
+                                    <div className="maindraw-match-actions">
+                                      <Link href={`/scoring?match=${encodeURIComponent(match.id)}`} className="maindraw-live-score-link">
+                                        ◉ Live Score
+                                      </Link>
+                                      {isScheduled && (
+                                        <form action={setLiveDisplayMatchesAction} className="maindraw-start-form">
+                                          <input type="hidden" name="tournament_id" value={tournamentId} />
+                                          <input type="hidden" name="mode" value="match" />
+                                          <input type="hidden" name="display_match_ids" value={JSON.stringify([match.id])} />
+                                          <button type="submit" className="maindraw-start-button" disabled={isDisplaySelected}>
+                                            {isDisplaySelected ? "✓ Upcoming Next" : "Tampilkan di Display"}
+                                          </button>
+                                        </form>
+                                      )}
+                                    </div>
+                                  )}
                                   {match.sets_detail && !isScheduled && <div className="maindraw-sets-foot">{match.sets_detail}</div>}
                                 </article>
                               );

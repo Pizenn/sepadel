@@ -93,6 +93,7 @@
 .winner-banner{padding:8px 11px;border-radius:6px;background:#1b2517;border:1px solid #3f5730;font-size:11px;color:#dff6b0}
 .scoring-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .scoring-controls .primary-button,.scoring-controls .secondary-button{cursor:pointer;height:34px;font-size:10px}
+.point-history{border-top:1px solid var(--line);padding-top:10px;min-width:0}.point-history-title{font-size:9px;font-weight:800;letter-spacing:1.2px;color:var(--muted);margin-bottom:5px}.point-history-list{max-height:280px;overflow:auto}.point-history-game{padding:7px 0;border-bottom:1px solid #d7e0e8}.point-history-row{display:grid;grid-template-columns:minmax(100px,1fr) 38px minmax(100px,1.2fr);gap:8px;align-items:center;min-height:32px}.point-history-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px 9px;border-radius:8px;background:#e5edf4;color:#182e49;font-size:11px;font-weight:700}.point-history-games{text-align:center;font-size:13px;font-weight:800;color:var(--text)}.point-history-sequence{display:flex;flex-wrap:wrap;gap:5px;color:#66778b}.point-history-sequence b{min-width:25px;text-align:center;font-size:12px;font-weight:600}.point-history-sequence .point-won{color:#16804d;font-weight:800}
 .wo-dropdown{position:relative}
 .wo-dropdown summary{list-style:none;cursor:pointer;height:34px;padding:0 11px;border-radius:6px;border:1px solid #3a342a;background:#1c1914;color:#d6c08a;font-size:10px;font-weight:700;display:inline-flex;align-items:center}
 .wo-menu{position:absolute;right:0;bottom:38px;z-index:20;min-width:190px;padding:6px;border-radius:7px;border:1px solid #363e36;background:#131715;box-shadow:0 14px 40px #0009;display:grid;gap:4px}
@@ -155,6 +156,11 @@
 .demo-cred{font-size:8px;color:#8aa083;font-family:var(--font-mono);margin-top:2px;word-break:break-all}
 .tournament-card-row{display:flex;align-items:stretch;gap:10px}
 .tournament-card-row .tournament-card{flex:1}
+.tournament-delete-control{display:grid;align-content:start;justify-items:stretch;gap:5px;max-width:220px}
+.tournament-delete-control form{margin:0}
+.tournament-delete-error,.tournament-delete-success{margin:0;font-size:10px;line-height:1.35}
+.tournament-delete-error{color:#ff8e8e}
+.tournament-delete-success{color:var(--lime)}
 .tournament-delete-btn{height:100%;min-height:42px;padding:0 14px;font-size:10px;border-radius:8px}
 .form-header-inline{display:flex;align-items:center;justify-content:space-between}
 .referee-accounts-section{margin:18px 0}
@@ -364,7 +370,11 @@ body{font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
 .maindraw-scroll{overflow-x:auto;padding-bottom:8px}
 .maindraw-tree{display:flex;align-items:stretch;gap:28px;min-width:max-content}
 .maindraw-round-col{display:flex;flex-direction:column;gap:12px;min-width:248px}
+.maindraw-round-title-wrap{display:grid;gap:6px}
 .maindraw-round-title{padding:6px 10px;border-radius:5px;background:#0a1c1f;border:1px solid #224d52;font-size:11px;font-weight:850;letter-spacing:1px;text-transform:uppercase;text-align:center;color:var(--lime)}
+.maindraw-round-display-form,.maindraw-match-actions{display:grid;gap:5px}
+.maindraw-round-display-button,.maindraw-live-score-link{display:inline-flex;align-items:center;justify-content:center;min-height:29px;padding:5px 8px;border:1px solid #386d4a;border-radius:5px;background:#1b3024;color:var(--lime);font-size:9px;font-weight:850;text-decoration:none;cursor:pointer}
+.maindraw-round-display-button:hover,.maindraw-live-score-link:hover{background:#263e2d}
 .maindraw-round-slots{flex:1;display:flex;flex-direction:column;justify-content:space-around;gap:18px}
 .maindraw-pair{display:flex;flex-direction:column;justify-content:space-around;gap:14px;position:relative;flex:1}
 .maindraw-pair.with-connector{padding-right:16px}
@@ -374,9 +384,11 @@ body{font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
 .maindraw-match.status-live{border-color:var(--lime);box-shadow:0 0 0 1px #c7f36b44}
 .maindraw-match.status-completed{border-color:#3a797f}
 .maindraw-match-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10px;color:#9fc2c0}
+.maindraw-schedule-meta{margin:3px 0 8px;color:#9fc2c0;font-size:10px;line-height:1.4}
 .maindraw-pill{font-style:normal;font-size:9px;font-weight:850;padding:2px 6px;border-radius:4px;background:#193b40;color:#b8d7d6}
 .maindraw-pill.live{background:#471919;color:#ff9494}
 .maindraw-pill.completed{background:#233f24;color:var(--lime)}
+.maindraw-pill.upcoming{background:#263c22;color:var(--lime);font-size:8px}
 
 .maindraw-team-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border-radius:5px;background:#f7fbfa;color:#112224;font-size:12px;font-weight:700}
 .maindraw-team-row.is-winner{background:#e7f9c4;color:#101c0b;font-weight:850;box-shadow:inset 3px 0 0 #6aa11c}
@@ -384,6 +396,25 @@ body{font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
 .maindraw-score-box{min-width:26px;padding:2px 6px;border-radius:4px;background:#132f33;color:#ffffff;font-size:11px;font-weight:850;text-align:center;font-variant-numeric:tabular-nums;flex-shrink:0}
 .maindraw-score-box.is-zero{background:#d4e0df;color:#415657}
 .maindraw-sets-foot{font-size:10px;color:#b2d4d2;text-align:right;font-weight:650}
+.maindraw-start-form{margin-top:0}
+.maindraw-start-button{width:100%;min-height:29px;padding:5px 8px;border:1px solid #739d35;border-radius:5px;background:var(--lime);color:#14200c;font-size:9px;font-weight:850;cursor:pointer}
+.maindraw-start-button:disabled{opacity:.75;cursor:default}
+.maindraw-start-button:hover{filter:brightness(1.06)}
+.maindraw-start-button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+
+.referee-account-form{gap:15px;padding:18px}
+.referee-account-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:14px 18px;align-items:start}
+.referee-account-grid label{min-width:0;align-content:start;gap:7px}
+.referee-account-grid label>span{min-height:2.8em;line-height:1.4;display:flex;align-items:flex-end}
+.referee-account-grid input,.referee-account-grid select{width:100%;min-width:0}
+.referee-account-form .match-schedule-actions{padding-top:13px;border-top:1px solid #252d28}
+.maindraw-round-display-form{margin:0}
+.maindraw-round-display-button{width:100%;min-height:34px;line-height:1.3;white-space:normal}
+.maindraw-match-actions{grid-template-columns:1fr;gap:6px}
+.maindraw-match-actions>*{min-width:0}
+.maindraw-live-score-link,.maindraw-start-button{min-height:34px}
+.maindraw-match{min-width:0;gap:7px}
+@media(max-width:760px){.referee-account-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}.referee-account-grid label>span{min-height:0;align-items:flex-start}.maindraw-board{padding:15px}.maindraw-header{align-items:flex-start}.maindraw-legend{flex-wrap:wrap;gap:8px 12px}}
 
 .maindraw-champion-col{min-width:210px}
 .maindraw-champion-card{padding:20px 16px;border-radius:10px;border:1px dashed #3d7b80;background:#0c2124;display:grid;gap:8px;text-align:center}

@@ -223,6 +223,13 @@ function normalizeSavedConfig(saved: Partial<EditorConfig>): EditorConfig {
   const upgradeTemplate = !savedElements.some((element) => element.id === "partner-panel");
   const sponsors = saved.sponsors?.map((sponsor) => ({ ...sponsor, position: upgradeTemplate ? "partner-rail" as const : sponsor.position })) ?? BASE_CONFIG.sponsors;
   const layoutElements = upgradeTennisScoreboardLayout(upgradeBroadcastLayout(savedElements as unknown as Array<Record<string, unknown>>, saved.layout ?? "grid", sponsors.map((sponsor) => sponsor.id))) as unknown as VisualElement[];
+  for (const element of layoutElements) {
+    if (element.type === "match-timer") {
+      element.visible = true;
+      element.fontElement ??= "supportingInfo";
+      element.fontSize = Math.max(element.fontSize, 21);
+    }
+  }
   const timerElements = BASE_CONFIG.layoutElements.filter((element) => element.type === "match-timer" && !layoutElements.some((savedElement) => savedElement.id === element.id));
   return {
     ...BASE_CONFIG,
@@ -312,6 +319,7 @@ export function BrandingStudioEditor({
   const [isLoadingSavedConfig, setIsLoadingSavedConfig] = useState(true);
   const [isUploadingAsset, setIsUploadingAsset] = useState(false);
   const [liveCourts, setLiveCourts] = useState<LiveCourtCardData[]>([]);
+  const [liveSyncStatus, setLiveSyncStatus] = useState<"connecting" | "connected" | "retrying">("connecting");
   const objectUrls = useRef(new Set<string>());
   const imageCache = useRef(new Map<string, HTMLImageElement>());
   const imageLoads = useRef(new Map<string, Promise<void>>());
@@ -949,19 +957,63 @@ export function BrandingStudioEditor({
   useEffect(() => {
     if (!selectedTournamentId) return;
     let cancelled = false;
+    let refreshing = false;
     const refresh = async () => {
+      if (refreshing) return;
+      refreshing = true;
       try {
         const response = await fetch(`/api/live-display?tournament=${encodeURIComponent(selectedTournamentId)}`, { cache: "no-store" });
-        if (!response.ok) return;
-        const payload = await response.json() as { courts?: LiveCourtCardData[] };
-        if (!cancelled) setLiveCourts(payload.courts ?? []);
+        if (!response.ok) {
+          if (!cancelled) setLiveSyncStatus("retrying");
+          return;
+        }
+        const payload = await response.json() as { selectedTournamentId?: string; courts?: LiveCourtCardData[] };
+        if (payload.selectedTournamentId !== selectedTournamentId) {
+          if (!cancelled) setLiveSyncStatus("retrying");
+          return;
+        }
+        if (!cancelled) {
+          setLiveCourts(payload.courts ?? []);
+          setLiveSyncStatus("connected");
+        }
       } catch {
-        // Keep the latest preview data while the venue connection recovers.
+        if (!cancelled) setLiveSyncStatus("retrying");
+      } finally {
+        refreshing = false;
       }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10000);
-    return () => { cancelled = true; window.clearInterval(timer); };
+    const timer = window.setInterval(() => void refresh(), 1500);
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    let removeRealtime: (() => void) | null = null;
+    let broadcast: BroadcastChannel | null = null;
+    try {
+      const supabase = createClient();
+      const realtime = supabase.channel(`branding-preview:${selectedTournamentId}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${selectedTournamentId}` }, () => void refresh())
+        .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${selectedTournamentId}` }, () => void refresh())
+        .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${selectedTournamentId}` }, () => void refresh())
+        .on("postgres_changes", { event: "*", schema: "public", table: "event_branding", filter: `tournament_id=eq.${selectedTournamentId}` }, () => void refresh())
+        .on("postgres_changes", { event: "*", schema: "public", table: "tournaments", filter: `id=eq.${selectedTournamentId}` }, () => void refresh())
+        .subscribe((status) => { if (status === "SUBSCRIBED") void refresh(); });
+      removeRealtime = () => { void supabase.removeChannel(realtime); };
+    } catch {
+      // Polling and same-browser broadcasts remain available without Realtime.
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      broadcast = new BroadcastChannel("sepadel-live-sync");
+      broadcast.onmessage = (event: MessageEvent<{ tournamentId?: string }>) => {
+        if (!event.data?.tournamentId || event.data.tournamentId === selectedTournamentId) void refresh();
+      };
+    }
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      broadcast?.close();
+      removeRealtime?.();
+    };
   }, [selectedTournamentId]);
 
   useEffect(() => {
@@ -1371,8 +1423,8 @@ export function BrandingStudioEditor({
               </div>
             </div>
           </div>
-          <div className={styles.previewLegend}><span className={styles.previewDot} /> Semua perubahan terlihat langsung di canvas <span className={styles.legendDivider}>/</span> Data pertandingan belum terhubung</div>
-          <p className={styles.previewNote}>Preview ini hanya tersimpan sementara di halaman ini. Upload menggunakan object URL lokal dan akan hilang saat halaman ditutup atau dimuat ulang.</p>
+          <div className={styles.previewLegend}><span className={styles.previewDot} /> Perubahan layout tampil langsung <span className={styles.legendDivider}>/</span> {liveSyncStatus === "connected" ? `Live score tersambung · ${liveCourts.length} court · sinkron otomatis` : liveSyncStatus === "retrying" ? "Koneksi live score terganggu · mencoba menyambungkan kembali" : "Menyambungkan data pertandingan…"}</div>
+          <p className={styles.previewNote}>Preview dan layar videotron memakai data pertandingan serta layout turnamen yang sama.</p>
         </section>
       </div>
     </div>

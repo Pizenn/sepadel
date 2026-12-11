@@ -1,11 +1,12 @@
 "use client";
 
-import { useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useTransition } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { assignMatchCourtAction, deleteMatchAction, updateMatchScoreAction } from "@/app/actions/matches";
 import { MatchDurationBadge } from "@/components/match-duration-badge";
 import type { MatchTiming } from "@/lib/padel/timing";
-import { formatPointDisplay, type MatchScoreState } from "@/lib/padel/scoring";
+import { formatPointDisplay, type MatchScoreState, type PointHistoryEntry } from "@/lib/padel/scoring";
+import { createClient } from "@/lib/supabase/client";
 
 export type ScoringMatchItem = {
   id: string;
@@ -16,6 +17,7 @@ export type ScoringMatchItem = {
   status: string;
   court_id: string | null;
   court_label: string;
+  referee_label?: string | null;
   category?: string | null;
   participant_format?: "solo" | "team" | null;
   scheduled_at?: string | null;
@@ -44,15 +46,45 @@ export function MatchScoringConsole({
   courts,
   canAssignCourt = false,
   canDeleteMatch = false,
+  readOnly = false,
 }: {
   matches: ScoringMatchItem[];
   courts: { id: string; tournament_id: string; label: string }[];
   isDemo: boolean;
   canAssignCourt?: boolean;
   canDeleteMatch?: boolean;
+  readOnly?: boolean;
 }) {
   const [pending, startTransition] = useTransition();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const requestedMatchId = searchParams.get("match");
+  const tournamentIdsKey = [...new Set(matches.map((match) => match.tournament_id))].join(",");
+
+  useEffect(() => {
+    if (!requestedMatchId) return;
+    const timer = window.setTimeout(() => document.getElementById(`match-${requestedMatchId}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 100);
+    return () => window.clearTimeout(timer);
+  }, [requestedMatchId, matches.length]);
+
+  useEffect(() => {
+    if (!tournamentIdsKey) return;
+    const supabase = createClient();
+    const refresh = () => router.refresh();
+    const timer = window.setInterval(refresh, 1800);
+    const channel = supabase.channel(`operator-scoring:${tournamentIdsKey}`);
+    for (const tournamentId of tournamentIdsKey.split(",")) {
+      channel
+        .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+        .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+        .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh);
+    }
+    channel.subscribe();
+    return () => {
+      window.clearInterval(timer);
+      void supabase.removeChannel(channel);
+    };
+  }, [router, tournamentIdsKey]);
 
   function triggerScoreOp(tournamentId: string, matchId: string, op: string, extra?: Record<string, string>) {
     const fd = new FormData();
@@ -90,7 +122,7 @@ export function MatchScoringConsole({
     return (
       <div className="notice">
         <span>i</span>
-        <p>Belum ada pertandingan untuk dinilai. Jadwalkan pertandingan terlebih dahulu.</p>
+          <p>Belum ada pertandingan. Daftarkan peserta, lalu generate bracket agar jadwal dan scoring siap digunakan.</p>
       </div>
     );
   }
@@ -103,12 +135,13 @@ export function MatchScoringConsole({
         const matchCourts = courts.filter((c) => c.tournament_id === match.tournament_id);
 
         return (
-          <article key={match.id} className={`scoring-card status-${match.status}`}>
+          <article id={`match-${match.id}`} key={match.id} className={`scoring-card status-${match.status}`}>
             <header className="scoring-card-head">
               <div>
                 <span className="scoring-meta">
                   {match.tournament_name ? `${match.tournament_name} · ` : ""}
                   {displayCategory(match.category) ?? match.round_name ?? "Match"}{match.participant_format ? ` · ${match.participant_format === "solo" ? "Solo" : "Team"}` : ""} #{match.match_number ?? "-"} · {match.court_label}
+                  {match.referee_label ? ` · Wasit: ${match.referee_label}` : " · Wasit belum ditetapkan"}
                   {match.scheduled_at ? ` · ${new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta" }).format(Date.parse(match.scheduled_at))} WIB` : ""}
                 </span>
                 <div className="scoring-badges">
@@ -124,7 +157,7 @@ export function MatchScoringConsole({
                 </div>
               </div>
               <div className="record-actions">
-                {canAssignCourt && matchCourts.length > 0 && (
+                {!readOnly && canAssignCourt && matchCourts.length > 0 && (
                   <select
                     aria-label={`Pilih court untuk match ${match.match_number ?? match.id}`}
                     className="court-mini-select"
@@ -140,7 +173,7 @@ export function MatchScoringConsole({
                     ))}
                   </select>
                 )}
-                {canDeleteMatch && (
+                {!readOnly && canDeleteMatch && (
                   <form action={deleteMatchAction}>
                     <input type="hidden" name="tournament_id" value={match.tournament_id} />
                     <input type="hidden" name="match_id" value={match.id} />
@@ -194,7 +227,11 @@ export function MatchScoringConsole({
                   </div>
                 )}
 
-                <div className="scoring-controls">
+                {score.pointHistory?.length > 0 && (
+                  <PointHistoryRows entries={score.pointHistory} teamA={match.team_a_name} teamB={match.team_b_name} />
+                )}
+
+                {!readOnly && <div className="scoring-controls">
                   {!score.winner && (
                     <>
                       {match.status === "scheduled" && (
@@ -277,8 +314,10 @@ export function MatchScoringConsole({
                       </div>
                     </details>
                   )}
-                </div>
+                </div>}
               </>
+            ) : readOnly ? (
+              <div className="notice"><span>!</span><p>Data skor pertandingan belum tersedia.</p></div>
             ) : (
               <div className="supabase-match-controls">
                 <p>
@@ -319,5 +358,41 @@ export function MatchScoringConsole({
         );
       })}
     </div>
+  );
+}
+
+function PointHistoryRows({ entries, teamA, teamB }: { entries: PointHistoryEntry[]; teamA: string; teamB: string }) {
+  const games = new Map<string, PointHistoryEntry[]>();
+  for (const entry of entries) {
+    const key = `${entry.setNumber}:${entry.gamesA}-${entry.gamesB}${entry.tieBreak ? ":tb" : ""}`;
+    games.set(key, [...(games.get(key) ?? []), entry]);
+  }
+
+  return (
+    <section className="point-history" aria-label="Riwayat poin pertandingan">
+      <div className="point-history-title">RIWAYAT POIN · SET {entries[entries.length - 1]?.setNumber}</div>
+      <div className="point-history-list">
+        {[...games.entries()].reverse().map(([key, gameEntries]) => {
+          const first = gameEntries[0];
+          return (
+            <div className="point-history-game" key={key}>
+              {[{ name: teamA, side: "A" as const, field: "pointsA" as const }, { name: teamB, side: "B" as const, field: "pointsB" as const }].map((row) => (
+                <div className="point-history-row" key={row.side}>
+                  <span className="point-history-name" title={row.name}>{row.name}</span>
+                  <span className="point-history-games">{first.gamesA}–{first.gamesB}</span>
+                  <div className="point-history-sequence">
+                    {gameEntries.map((entry, index) => (
+                      <b className={entry.pointWinner === row.side ? "point-won" : ""} key={`${key}-${index}`}>
+                        {entry[row.field]}
+                      </b>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }

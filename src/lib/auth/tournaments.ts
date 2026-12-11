@@ -1,5 +1,6 @@
 ﻿import "server-only";
 import { notFound, redirect } from "next/navigation";
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { requireActiveSession } from "@/lib/auth/authorization";
 import { getDemoStore } from "@/lib/demo/store";
@@ -69,3 +70,6 @@ export async function requireTournamentAccess(id: string) {
 
   return { profile, supabase, tournament: data as TournamentRecord, isDemo: false as const };
 }
+
+// Reuse authorization and the tournament lookup between a shared layout and its page.
+export const getTournamentAccess = cache(requireTournamentAccess);

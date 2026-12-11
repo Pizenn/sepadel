@@ -5,6 +5,7 @@ import { requireActiveSession } from "@/lib/auth/authorization";
 import { isTournamentId } from "@/lib/auth/tournaments";
 import { addDemoAuditLog, getDemoStore } from "@/lib/demo/store";
 import { createClient } from "@/lib/supabase/server";
+import { readLiveDisplayMatchIds, withLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
 
 export type BrandingPersistResult = {
   ok: boolean;
@@ -27,7 +28,15 @@ export async function saveBrandingConfigAction(
 
   if (isDemo) {
     const store = getDemoStore();
-    store.brandingConfigs[tournamentId] = configJson;
+    let incoming: unknown;
+    let current: unknown = {};
+    try {
+      incoming = JSON.parse(configJson);
+      current = store.brandingConfigs[tournamentId] ? JSON.parse(store.brandingConfigs[tournamentId]) as unknown : {};
+    } catch {
+      return { ok: false, message: "Format JSON konfigurasi tidak valid." };
+    }
+    store.brandingConfigs[tournamentId] = JSON.stringify(withLiveDisplayMatchIds(incoming, readLiveDisplayMatchIds(current)));
     addDemoAuditLog(tournamentId, profile.role, "BRANDING_SAVED", "Konfigurasi Branding Studio disimpan (Demo).");
     revalidatePath("/branding-studio");
     revalidatePath("/live-display");
@@ -42,10 +51,13 @@ export async function saveBrandingConfigAction(
     return { ok: false, message: "Format JSON konfigurasi tidak valid." };
   }
 
+  const { data: existingBranding } = await supabase.from("event_branding").select("config").eq("tournament_id", tournamentId).maybeSingle();
+  const mergedConfig = withLiveDisplayMatchIds(parsed, readLiveDisplayMatchIds(existingBranding?.config));
+
   const { error } = await supabase.from("event_branding").upsert(
     {
       tournament_id: tournamentId,
-      config: parsed,
+      config: mergedConfig,
       updated_at: new Date().toISOString(),
     },
     { onConflict: "tournament_id" },

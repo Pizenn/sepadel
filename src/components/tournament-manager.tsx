@@ -5,9 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   createTournamentAction,
-  deleteTournamentAction,
   type CreateTournamentState,
 } from "@/app/actions/tournaments";
+import { TournamentDeleteButton } from "@/components/tournament-delete-button";
 
 type Tournament = {
   id: string;
@@ -79,21 +79,7 @@ export function TournamentManager({ tournaments, canCreate }: { tournaments: Tou
                 </div>
                 <span className="tournament-slug">/{tournament.slug}</span>
               </Link>
-              {canCreate && (
-                <form
-                  action={deleteTournamentAction}
-                  onSubmit={(e) => {
-                    if (!window.confirm(`Hapus turnamen "${tournament.name}" beserta seluruh data terkait?`)) {
-                      e.preventDefault();
-                    }
-                  }}
-                >
-                  <input type="hidden" name="tournament_id" value={tournament.id} />
-                  <button type="submit" className="mini-danger-btn tournament-delete-btn" title="Hapus turnamen">
-                    Hapus
-                  </button>
-                </form>
-              )}
+              {canCreate && <TournamentDeleteButton tournamentId={tournament.id} tournamentName={tournament.name} />}
             </div>
           ))}
         </section>

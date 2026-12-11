@@ -72,6 +72,8 @@ export type DemoMatch = {
   category?: string | null;
   status: string;
   court_id: string | null;
+  referee_id_at_start?: string | null;
+  referee_name_at_start?: string | null;
   scheduled_at?: string | null;
   team_a_name: string;
   team_b_name: string;
@@ -127,8 +129,10 @@ const M6_ID = "m6666666-6666-4666-a666-666666666606";
 const M7_ID = "m7777777-7777-4777-a777-777777777707";
 
 function createSeedStore(): DemoStore {
-  const nowMs = Date.now();
-  const now = new Date(nowMs).toISOString();
+  // Seed data must be deterministic during Next.js prerendering. These timestamps
+  // describe fixture records and do not need to reflect the current request time.
+  const now = "2026-12-11T00:00:00.000Z";
+  const nowMs = Date.parse(now);
 
   const refereeAccounts: DemoRefereeAccount[] = [
     {

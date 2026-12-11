@@ -1,15 +1,25 @@
-﻿import Link from "next/link";
-import { requireTournamentAccess } from "@/lib/auth/tournaments";
+import { Suspense } from "react";
+import { io } from "next/cache";
+import Link from "next/link";
+import { getTournamentAccess } from "@/lib/auth/tournaments";
 import { getDemoStore } from "@/lib/demo/store";
-import { TournamentWorkspace } from "@/components/tournament-workspace";
 import { TournamentStatusForm } from "@/components/tournament-section-forms";
-import { deleteTournamentAction } from "@/app/actions/tournaments";
+import { TournamentDeleteButton } from "@/components/tournament-delete-button";
 
 export const instant = false;
 
-export default async function TournamentDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default function TournamentDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  return (
+    <Suspense fallback={<div className="workspace-loading" role="status">Memuat data turnamen…</div>}>
+      <TournamentDetailContent params={params} />
+    </Suspense>
+  );
+}
+
+async function TournamentDetailContent({ params }: { params: Promise<{ id: string }> }) {
+  await io();
   const { id } = await params;
-  const { profile, tournament, isDemo, supabase } = await requireTournamentAccess(id);
+  const { profile, tournament, isDemo, supabase } = await getTournamentAccess(id);
   const isSuperAdmin = profile.role === "super_admin";
 
   let counts = { players: 0, teams: 0, courts: 0, matches: 0 };
@@ -40,7 +50,7 @@ export default async function TournamentDetailPage({ params }: { params: Promise
   }
 
   return (
-    <TournamentWorkspace tournament={tournament} active="overview">
+    <>
       <div className="workspace-section-heading">
         <div>
           <span className="section-overline">EVENT INFORMATION</span>
@@ -49,13 +59,12 @@ export default async function TournamentDetailPage({ params }: { params: Promise
         <div className="record-actions">
           <TournamentStatusForm tournamentId={tournament.id} currentStatus={tournament.status} />
           {isSuperAdmin && (
-            <form action={deleteTournamentAction}>
-              <input type="hidden" name="tournament_id" value={tournament.id} />
-              <input type="hidden" name="redirect_to" value="/tournaments" />
-              <button type="submit" className="mini-danger-btn" style={{ height: 38, padding: "0 12px" }}>
-                Hapus Turnamen
-              </button>
-            </form>
+            <TournamentDeleteButton
+              tournamentId={tournament.id}
+              tournamentName={tournament.name}
+              redirectTo="/tournaments"
+              detail
+            />
           )}
         </div>
       </div>
@@ -128,6 +137,6 @@ export default async function TournamentDetailPage({ params }: { params: Promise
           </div>
         </div>
       )}
-    </TournamentWorkspace>
+    </>
   );
 }

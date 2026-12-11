@@ -6,6 +6,7 @@ import type { LiveCourtCardData, LiveDisplayPayload } from "@/lib/live-display/d
 import { TournamentBracketTree } from "@/components/tournament-bracket-tree";
 import { LiveBrandingCanvas } from "@/components/live-branding-canvas";
 import { createDefaultBrandingConfig, type EditorConfig } from "@/components/branding-studio-editor";
+import { createClient } from "@/lib/supabase/client";
 
 export type { LiveCourtCardData };
 type DisplayMode = "broadcast" | "bracket" | "split";
@@ -26,15 +27,18 @@ export function LiveDisplayBoard({
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [brandingDraft, setBrandingDraft] = useState<{ tournamentId: string; config: EditorConfig; updatedAt: number } | null>(null);
+  const latestFetchId = useRef(0);
 
   const payload = liveUpdate?.data ?? initialPayload;
 
   const fetchLatest = useCallback(async (tournamentId: string) => {
+    const fetchId = ++latestFetchId.current;
     try {
       const qs = tournamentId ? `?tournament=${encodeURIComponent(tournamentId)}` : "";
       const res = await fetch(`/api/live-display${qs}`, { cache: "no-store" });
       if (!res.ok) return;
       const next = (await res.json()) as LiveDisplayPayload;
+      if (fetchId !== latestFetchId.current || (tournamentId && next.selectedTournamentId !== tournamentId)) return;
       setLiveUpdate({ tournamentId: next.selectedTournamentId, data: next });
     } catch {
       // Ignore transient poll errors
@@ -100,25 +104,48 @@ export function LiveDisplayBoard({
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const timer = setInterval(() => {
+    const refresh = () => {
       void fetchLatest(payload.selectedTournamentId);
-    }, 1500);
+    };
+    const timer = setInterval(refresh, 1500);
+    const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
 
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
       try {
         channel = new BroadcastChannel("sepadel-live-sync");
-        channel.onmessage = () => {
-          void fetchLatest(payload.selectedTournamentId);
+        channel.onmessage = (event: MessageEvent<{ tournamentId?: string }>) => {
+          if (!event.data?.tournamentId || event.data.tournamentId === payload.selectedTournamentId) refresh();
         };
       } catch {
         // Ignore
       }
     }
 
+    let removeRealtime: (() => void) | null = null;
+    if (payload.selectedTournamentId) {
+      try {
+        const supabase = createClient();
+        const tournamentId = payload.selectedTournamentId;
+        const realtime = supabase.channel(`videotron:${tournamentId}`)
+          .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+          .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+          .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+          .on("postgres_changes", { event: "*", schema: "public", table: "event_branding", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+          .on("postgres_changes", { event: "*", schema: "public", table: "tournaments", filter: `id=eq.${tournamentId}` }, refresh)
+          .subscribe((status) => { if (status === "SUBSCRIBED") refresh(); });
+        removeRealtime = () => { void supabase.removeChannel(realtime); };
+      } catch {
+        // The short polling interval remains active when Realtime is unavailable.
+      }
+    }
+
     return () => {
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
       channel?.close();
+      removeRealtime?.();
     };
   }, [autoRefresh, fetchLatest, payload.selectedTournamentId]);
 
@@ -241,6 +268,7 @@ export function LiveDisplayBoard({
           <div className="vt-bracket-container">
             <TournamentBracketTree
               matches={payload.bracketMatches}
+              displayMatchIds={payload.displayMatchIds}
               title={`${payload.selectedTournamentName} · LIVE MAINDRAW BRACKET`}
               subtitle="Skor terisi otomatis setelah selesai (0-0 jika belum dimulai) · Pemenang langsung melaju ke babak berikutnya"
               compact={displayMode === "split"}

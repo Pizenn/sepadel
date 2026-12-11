@@ -16,12 +16,25 @@ export type MatchScoreSnapshot = {
   serving: TeamSide;
   winner: TeamSide | null;
   winReason: WinReason | null;
+  pointHistoryLength?: number;
+  pointHistory?: PointHistoryEntry[];
+};
+
+export type PointHistoryEntry = {
+  setNumber: number;
+  gamesA: number;
+  gamesB: number;
+  pointsA: string;
+  pointsB: string;
+  pointWinner: TeamSide;
+  tieBreak: boolean;
 };
 
 export type MatchScoreState = MatchScoreSnapshot & {
   scoringMode: ScoringMode;
   setsToWin: 1 | 2;
   history: MatchScoreSnapshot[];
+  pointHistory: PointHistoryEntry[];
 };
 
 const POINT_LABELS = ["0", "15", "30", "40"] as const;
@@ -48,6 +61,7 @@ export function createInitialScoreState(options?: {
     winner: options?.winner ?? null,
     winReason: options?.winReason ?? null,
     history: [],
+    pointHistory: [],
   };
 }
 
@@ -64,6 +78,7 @@ function cloneSnapshot(state: MatchScoreSnapshot): MatchScoreSnapshot {
     serving: state.serving,
     winner: state.winner,
     winReason: state.winReason,
+    pointHistoryLength: state.pointHistory?.length ?? 0,
   };
 }
 
@@ -79,7 +94,7 @@ function checkMatchWinner(sets: SetScore[], setsToWin: 1 | 2): TeamSide | null {
   return null;
 }
 
-export function awardPoint(state: MatchScoreState, side: TeamSide): MatchScoreState {
+function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreState {
   if (state.winner) return state;
 
   const history = [...state.history.slice(-49), cloneSnapshot(state)];
@@ -196,6 +211,44 @@ export function awardPoint(state: MatchScoreState, side: TeamSide): MatchScoreSt
   };
 }
 
+function pointLabel(value: number): string {
+  if (value >= 4) return "AD";
+  return POINT_LABELS[value] ?? "40";
+}
+
+export function awardPoint(state: MatchScoreState, side: TeamSide): MatchScoreState {
+  if (state.winner) return state;
+  const next = applyAwardPoint(state, side);
+  const sideKey = side === "A" ? "a" : "b";
+  const pointHistory: PointHistoryEntry[] = state.pointHistory ?? [];
+  const wonGame = next.currentSetGames[sideKey] > state.currentSetGames[sideKey];
+  let pointsA: string;
+  let pointsB: string;
+
+  if (state.isTieBreak) {
+    pointsA = String(state.currentGamePoints.a + (side === "A" ? 1 : 0));
+    pointsB = String(state.currentGamePoints.b + (side === "B" ? 1 : 0));
+  } else {
+    const pointA = state.currentGamePoints.a + (side === "A" && !wonGame ? 1 : 0);
+    const pointB = state.currentGamePoints.b + (side === "B" && !wonGame ? 1 : 0);
+    pointsA = wonGame && side === "A" ? pointLabel(state.currentGamePoints.a) : pointLabel(pointA);
+    pointsB = wonGame && side === "B" ? pointLabel(state.currentGamePoints.b) : pointLabel(pointB);
+  }
+
+  return {
+    ...next,
+    pointHistory: [...pointHistory, {
+      setNumber: state.sets.length + 1,
+      gamesA: state.currentSetGames.a,
+      gamesB: state.currentSetGames.b,
+      pointsA,
+      pointsB,
+      pointWinner: side,
+      tieBreak: state.isTieBreak,
+    }],
+  };
+}
+
 export function undoLastPoint(state: MatchScoreState): MatchScoreState {
   if (state.history.length === 0) return state;
   const previous = state.history[state.history.length - 1];
@@ -203,6 +256,7 @@ export function undoLastPoint(state: MatchScoreState): MatchScoreState {
     ...state,
     ...cloneSnapshot(previous),
     history: state.history.slice(0, -1),
+    pointHistory: (state.pointHistory ?? []).slice(0, previous.pointHistoryLength ?? Math.max(0, (state.pointHistory ?? []).length - 1)),
   };
 }
 

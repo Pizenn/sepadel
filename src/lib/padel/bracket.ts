@@ -7,6 +7,8 @@ export type BracketNodeMatch = {
   category: string | null;
   status: string;
   court_label: string;
+  referee_label: string | null;
+  scheduled_at: string | null;
   team_a_name: string;
   team_b_name: string;
   winner_team: string | null;
@@ -54,6 +56,9 @@ export function buildBracketNodeMatches(
     category?: string | null;
     status: string;
     court_id: string | null;
+    referee_name_at_start?: string | null;
+    referee_label?: string | null;
+    scheduled_at?: string | null;
     team_a_name: string;
     team_b_name: string;
     placeholder_a?: string | null;
@@ -66,6 +71,7 @@ export function buildBracketNodeMatches(
     next_match_side?: "A" | "B" | null;
   }[],
   courtMap: Map<string, string>,
+  refereeMap: Map<string, string> = new Map(),
 ): BracketNodeMatch[] {
   const bracketItems = matches.filter(
     (m) => typeof m.bracket_round_index === "number" && m.bracket_round_index !== null,
@@ -107,6 +113,8 @@ export function buildBracketNodeMatches(
       category: m.category ?? null,
       status: m.status,
       court_label: (m.court_id && courtMap.get(m.court_id)) || "TBD",
+      referee_label: m.referee_name_at_start ?? m.referee_label ?? (m.court_id ? refereeMap.get(m.court_id) ?? null : null),
+      scheduled_at: m.scheduled_at ?? null,
       team_a_name: m.team_a_name || m.placeholder_a || "BYE",
       team_b_name: m.team_b_name || m.placeholder_b || "BYE",
       winner_team: m.winner_team,

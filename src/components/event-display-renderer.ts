@@ -97,13 +97,16 @@ export function renderEventDisplayCanvas(
       }
     } else if (element.fontElement) {
       let text = "";
-      const courtNumber = Number(element.id.match(/(?:court-name|players|scoreboard|support)-(\d+)/)?.[1] ?? 0);
+      const courtNumber = Number(element.id.match(/(?:court-name|players|scoreboard|support|match-timer)-(\d+)/)?.[1] ?? 0);
       const court = courtNumber > 0 ? courts.find((item) => item.courtNumber === courtNumber) : undefined;
       if (element.type === "event-title") text = config.eventName.trim() || tournamentName || "Event name";
       else if (element.type === "header") text = config.headerText.trim() || "LIVE SCORES · MULTI-COURT TOURNAMENT";
       else if (element.type === "footer") {
         const liveTicker = courts.filter((item) => item.matchStatus !== "idle").map((item) => {
           if (item.matchStatus === "completed") return `${item.courtName}: PEMENANG ${item.winnerName ?? "BELUM DITENTUKAN"}`;
+          if (item.matchStatus === "upcoming") {
+            return `${item.courtName}: UPCOMING NEXT · ${item.teamA} vs ${item.teamB}`;
+          }
           const score = `${item.currentGames?.a ?? 0}-${item.currentGames?.b ?? 0} ${item.pointsA}-${item.pointsB}`;
           return `${item.courtName}: ${item.teamA} vs ${item.teamB} · ${score}`;
         }).join("     •     ");
@@ -122,6 +125,8 @@ export function renderEventDisplayCanvas(
           ? `PEMENANG · ${(court.winnerName || "BELUM DITENTUKAN").toUpperCase()}`
           : court.matchStatus === "idle"
           ? "COURT SIAP · MENUNGGU MATCH"
+          : court.matchStatus === "upcoming"
+          ? "UPCOMING NEXT"
           : `${court.sets.length ? `SETS ${court.sets.map(({ a, b }) => `${a}–${b}`).join(" / ")} · ` : ""}${court.matchStatus.toUpperCase()} · SERVE ${court.serving ?? "A"}${court.matchStatus === "live" ? " · IN PLAY" : ""}`
         : "BELUM ADA DATA MATCH";
       else if (element.type === "match-timer") {
@@ -134,7 +139,12 @@ export function renderEventDisplayCanvas(
         const minutes = Math.floor((seconds % 3600) / 60);
         const remainder = seconds % 60;
         const pad = (value: number) => String(value).padStart(2, "0");
-        text = court ? (hours > 0 ? `${pad(hours)}:${pad(minutes)}:${pad(remainder)}` : `${pad(minutes)}:${pad(remainder)}`) : "—:—";
+        const duration = hours > 0 ? `${pad(hours)}:${pad(minutes)}:${pad(remainder)}` : `${pad(minutes)}:${pad(remainder)}`;
+        text = court?.matchStatus === "upcoming"
+          ? "UPCOMING NEXT"
+          : court?.matchStatus === "live" || court?.matchStatus === "paused" || court?.matchStatus === "completed"
+            ? `WAKTU ${duration}`
+            : court ? "WAKTU 00:00" : "WAKTU —:—";
       }
 
       context.beginPath();
