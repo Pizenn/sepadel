@@ -1,5 +1,11 @@
 # Project Status
 
+## Update 11 Desember 2026
+
+Implementasi source kini mencakup scoring poin dengan undo dan timer, bracket knockout dengan advancement pemenang, pemilihan jadwal per court, pembaruan display Realtime, serta group-stage round-robin dan klasemen otomatis yang dapat maju ke knockout. Aturan scoring per kategori/babak, pengelompokan kategori resmi, dan upload sponsor MP4 ditambahkan pada perubahan berikutnya. Fitur group stage dan MP4 memerlukan migration `20261211130000_category_rules_group_stages_display_media.sql` di Supabase dev.
+
+Masih ada scope dari spesifikasi yang belum selesai: pembuatan otomatis match perebutan tempat ketiga, panel quick-override untuk koreksi live display, serta penghapusan seluruh jalur demo/mock dan review keamanan database menyeluruh. Karena itu source belum boleh dianggap siap produksi hanya dari build yang sukses.
+
 Status berikut adalah hasil inspeksi source code; tidak didasarkan pada uji runtime atau koneksi ke Supabase.
 
 ## DONE (ada dalam source)

@@ -1,4 +1,6 @@
 ﻿import Link from "next/link";
+import { Suspense } from "react";
+import { io } from "next/cache";
 import { requirePageSession } from "@/lib/auth/authorization";
 import { createClient } from "@/lib/supabase/server";
 import { getDemoStore } from "@/lib/demo/store";
@@ -8,7 +10,16 @@ import { DashboardLiveSync } from "@/components/dashboard-live-sync";
 
 export const instant = false;
 
-export default async function DashboardPage() {
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={<div className="workspace-loading" role="status">Memuat dashboard…</div>}>
+      <DashboardContent />
+    </Suspense>
+  );
+}
+
+async function DashboardContent() {
+  await io();
   const { profile, isDemo } = await requirePageSession("dashboard");
 
   let tournamentCount = 0;

@@ -2,7 +2,7 @@
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useTransition } from "react";
 import NextImage from "next/image";
-import { renderEventDisplayCanvas } from "./event-display-renderer";
+import { renderEventDisplayCanvas, type DisplayMedia } from "./event-display-renderer";
 import { loadBrandingConfigAction, saveBrandingConfigAction } from "@/app/actions/branding";
 import { createClient } from "@/lib/supabase/client";
 import type { LiveCourtCardData } from "@/lib/live-display/data";
@@ -18,7 +18,7 @@ export type BrandingTournament = {
 
 type Orientation = "landscape" | "portrait";
 type ScoreboardLayout = "grid" | "row" | "column";
-type SponsorPosition = "partner-rail" | "top-left" | "top-right" | "footer-left" | "footer-center" | "footer-right";
+type SponsorPosition = "partner-rail" | "top-left" | "top-right" | "footer-left" | "footer-center" | "footer-right" | "custom";
 type DisplayTextElement = "eventTitle" | "header" | "playerNames" | "scoreNumbers" | "courtNames" | "supportingInfo" | "footer" | "sponsorCaptions";
 type FontStatus = "loading" | "ready" | "error";
 
@@ -33,7 +33,7 @@ export type CustomFont = {
 
 type TypographySetting = { fontId: string | null; weight: number; size: number };
 type TypographySettings = Record<DisplayTextElement, TypographySetting>;
-type VisualElementType = "background" | "header-band" | "footer-band" | "event-logo" | "event-title" | "header" | "court" | "court-name" | "player-names" | "scoreboard" | "supporting-info" | "match-timer" | "partner-panel" | "partner-title" | "sponsor-placeholder" | "display-clock" | "sponsor" | "footer";
+type VisualElementType = "background" | "header-band" | "footer-band" | "event-logo" | "event-title" | "header" | "court" | "court-name" | "player-names" | "scoreboard" | "supporting-info" | "match-timer" | "partner-panel" | "partner-title" | "sponsor-placeholder" | "display-clock" | "sponsor" | "footer" | "custom-text";
 type TextAlign = "left" | "center" | "right";
 
 export type VisualElement = {
@@ -60,12 +60,14 @@ export type VisualElement = {
   borderWidth: number;
   borderRadius: number;
   assetId: string | null;
+  content?: string;
 };
 
 type SponsorAsset = {
   id: string;
   name: string;
   url: string;
+  mediaType?: "image" | "video";
   position: SponsorPosition;
 };
 
@@ -144,16 +146,16 @@ function createDefaultLayout(layout: ScoreboardLayout, sponsors: SponsorAsset[] 
     { ...createElement("event-title", "Event title", "event-title", 0.125, 0.035, 0.52, 0.065, 10, "eventTitle"), color: "#151833", fontSize: 48 },
     { ...createElement("header", "Event subtitle", "header", 0.127, 0.105, 0.56, 0.035, 11, "header"), color: "#6B707B", fontSize: 17 },
     { ...createElement("display-clock", "Venue clock", "display-clock", 0.79, 0.045, 0.17, 0.075, 12, "header"), color: "#151833", textAlign: "right", fontSize: 30 },
-    { ...createElement("partner-panel", "Partner panel", "partner-panel", 0.765, 0.19, 0.20, 0.68, 2), background: "#151833", borderColor: "#D9D7D0", borderWidth: 1, borderRadius: 13 },
-    { ...createElement("partner-title", "Partner heading", "partner-title", 0.785, 0.215, 0.16, 0.055, 45, "header"), color: "#F8F6F0", fontSize: 22 },
-    { ...createElement("sponsor-placeholder", "Sponsor placeholder", "sponsor-placeholder", 0.785, 0.30, 0.16, 0.48, 44, "supportingInfo"), color: "#C9CAD3", background: "#202344", borderColor: "#414464", borderWidth: 1, borderRadius: 10, textAlign: "center", fontSize: 18 },
+    { ...createElement("partner-panel", "Partner panel", "partner-panel", 0.775, 0.18, 0.19, 0.70, 2), background: "#151833", borderColor: "#D9D7D0", borderWidth: 1, borderRadius: 13 },
+    { ...createElement("partner-title", "Partner heading", "partner-title", 0.792, 0.205, 0.155, 0.055, 45, "header"), color: "#F8F6F0", fontSize: 22 },
+    { ...createElement("sponsor-placeholder", "Sponsor placeholder", "sponsor-placeholder", 0.792, 0.29, 0.155, 0.50, 44, "supportingInfo"), color: "#C9CAD3", background: "#202344", borderColor: "#414464", borderWidth: 1, borderRadius: 10, textAlign: "center", fontSize: 18 },
     { ...createElement("footer", "Live score ticker", "footer", 0.035, 0.925, 0.93, 0.045, 50, "footer"), color: "#F4F2EC", fontSize: 17 },
   ];
 
   const marginX = 0.035;
-  const contentTop = 0.19;
-  const contentHeight = 0.68;
-  const contentWidth = 0.705;
+  const contentTop = 0.18;
+  const contentHeight = 0.70;
+  const contentWidth = 0.715;
   const gapX = 0.018;
   const gapY = 0.02;
   const courtBoxes = layout === "row"
@@ -165,11 +167,11 @@ function createDefaultLayout(layout: ScoreboardLayout, sponsors: SponsorAsset[] 
   courtBoxes.forEach((box, i) => {
     const courtId = i + 1;
     elements.push({ ...createElement("court-" + courtId, "Court " + courtId, "court", box.x, box.y, box.width, box.height, 2 + courtId), background: "#151833", borderColor: "#D6D4CE", borderRadius: 13 });
-    elements.push(createElement(`court-name-${courtId}`, `Court ${courtId} name`, "court-name", box.x + box.width * 0.06, box.y + box.height * 0.12, box.width * 0.54, box.height * 0.18, 20 + courtId, "courtNames", true));
-    elements.push({ ...createElement(`match-timer-${courtId}`, `Court ${courtId} elapsed time`, "match-timer", box.x + box.width * 0.64, box.y + box.height * 0.12, box.width * 0.30, box.height * 0.18, 20 + courtId, "supportingInfo", true), textAlign: "right", fontSize: 21 });
-    elements.push(createElement("players-" + courtId, "Court " + courtId + " player names", "player-names", box.x + box.width * 0.06, box.y + box.height * 0.34, box.width * 0.45, box.height * 0.42, 24 + courtId, "playerNames", true));
-    elements.push(createElement("scoreboard-" + courtId, "Court " + courtId + " tennis scoreboard", "scoreboard", box.x + box.width * 0.53, box.y + box.height * 0.32, box.width * 0.42, box.height * 0.50, 28 + courtId, "scoreNumbers", true));
-    elements.push(createElement("support-" + courtId, "Court " + courtId + " match status", "supporting-info", box.x + box.width * 0.06, box.y + box.height * 0.82, box.width * 0.88, box.height * 0.08, 32 + courtId, "supportingInfo", true));
+    elements.push(createElement(`court-name-${courtId}`, `Court ${courtId} name`, "court-name", box.x + box.width * 0.06, box.y + box.height * 0.09, box.width * 0.54, box.height * 0.18, 20 + courtId, "courtNames", true));
+    elements.push({ ...createElement(`match-timer-${courtId}`, `Court ${courtId} elapsed time`, "match-timer", box.x + box.width * 0.64, box.y + box.height * 0.09, box.width * 0.30, box.height * 0.18, 20 + courtId, "supportingInfo", true), textAlign: "right", fontSize: 21 });
+    elements.push(createElement("players-" + courtId, "Court " + courtId + " player names", "player-names", box.x + box.width * 0.06, box.y + box.height * 0.32, box.width * 0.44, box.height * 0.46, 24 + courtId, "playerNames", true));
+    elements.push(createElement("scoreboard-" + courtId, "Court " + courtId + " tennis scoreboard", "scoreboard", box.x + box.width * 0.52, box.y + box.height * 0.28, box.width * 0.43, box.height * 0.54, 28 + courtId, "scoreNumbers", true));
+    elements.push(createElement("support-" + courtId, "Court " + courtId + " match status", "supporting-info", box.x + box.width * 0.06, box.y + box.height * 0.83, box.width * 0.88, box.height * 0.09, 32 + courtId, "supportingInfo", true));
   });
 
   sponsors.forEach((sponsor, index) => {
@@ -177,7 +179,16 @@ function createDefaultLayout(layout: ScoreboardLayout, sponsors: SponsorAsset[] 
       const railSponsors = sponsors.filter((item) => item.position === "partner-rail");
       const sponsorIndex = railSponsors.indexOf(sponsor);
       const height = Math.min(0.15, 0.42 / Math.max(1, railSponsors.length));
-      elements.push(createElement("sponsor-" + sponsor.id, "Sponsor " + (index + 1), "sponsor", 0.785, 0.31 + sponsorIndex * (height + 0.025), 0.16, height, 46 + index, "sponsorCaptions"));
+      elements.push(createElement("sponsor-" + sponsor.id, "Sponsor " + (index + 1), "sponsor", 0.792, 0.29 + sponsorIndex * (height + 0.025), 0.155, height, 46 + index));
+      return;
+    }
+    if (sponsor.position === "custom") {
+      const customIndex = sponsors.filter((item) => item.position === "custom").indexOf(sponsor);
+      const width = 0.18;
+      const height = 0.15;
+      const x = Math.min(1 - width, 0.35 + (customIndex % 4) * 0.035);
+      const y = Math.min(1 - height, 0.34 + Math.floor(customIndex / 4) * 0.035);
+      elements.push(createElement(`sponsor-${sponsor.id}`, `Image ${index + 1}`, "sponsor", x, y, width, height, 46 + index));
       return;
     }
     const isFooter = sponsor.position.startsWith("footer-");
@@ -188,7 +199,7 @@ function createDefaultLayout(layout: ScoreboardLayout, sponsors: SponsorAsset[] 
       : sponsor.position.endsWith("center") ? 0.5 - width / 2 + positionIndex * (width + 0.01)
         : 0.035 + positionIndex * (width + 0.01);
     const y = isFooter ? 0.895 : 0.035 + positionIndex * 0.085;
-    elements.push(createElement(`sponsor-${sponsor.id}`, `Sponsor ${index + 1}`, "sponsor", x, y, width, height, 40 + index, "sponsorCaptions"));
+    elements.push(createElement(`sponsor-${sponsor.id}`, `Sponsor ${index + 1}`, "sponsor", x, y, width, height, 40 + index));
   });
 
   return elements;
@@ -248,9 +259,11 @@ const PRESETS = [
   { label: "1920 × 1080 · Full HD", width: 1920, height: 1080 },
   { label: "1280 × 720 · HD", width: 1280, height: 720 },
   { label: "3840 × 2160 · 4K UHD", width: 3840, height: 2160 },
+  { label: "2222 × 1667 · Videotron 4:3", width: 2222, height: 1667 },
 ] as const;
 
 const SPONSOR_POSITIONS: { value: SponsorPosition; label: string }[] = [
+  { value: "custom", label: "Bebas · atur di canvas" },
   { value: "partner-rail", label: "Partner panel · kanan" },
   { value: "top-left", label: "Header · kiri" },
   { value: "top-right", label: "Header · kanan" },
@@ -285,6 +298,10 @@ function validateFontFile(file: File) {
 }
 
 function ratioLabel(width: number, height: number) {
+  const ratio = width / height;
+  for (const [value, label] of [[16 / 9, "16:9"], [4 / 3, "4:3"], [3 / 2, "3:2"], [1, "1:1"]] as const) {
+    if (Math.abs(ratio - value) < 0.005) return label;
+  }
   let a = width;
   let b = height;
   while (b !== 0) [a, b] = [b, a % b];
@@ -321,7 +338,7 @@ export function BrandingStudioEditor({
   const [liveCourts, setLiveCourts] = useState<LiveCourtCardData[]>([]);
   const [liveSyncStatus, setLiveSyncStatus] = useState<"connecting" | "connected" | "retrying">("connecting");
   const objectUrls = useRef(new Set<string>());
-  const imageCache = useRef(new Map<string, HTMLImageElement>());
+  const imageCache = useRef(new Map<string, DisplayMedia>());
   const imageLoads = useRef(new Map<string, Promise<void>>());
   const fontFaces = useRef(new Map<string, FontFace>());
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -344,7 +361,10 @@ export function BrandingStudioEditor({
   const selectedTournament = tournaments.find((tournament) => tournament.id === selectedTournamentId);
   const config = selectedTournamentId ? configs[selectedTournamentId] ?? BASE_CONFIG : BASE_CONFIG;
   const imageSources = useMemo(
-    () => [config.backgroundImage, config.eventLogo, ...config.sponsors.map((sponsor) => sponsor.url)].filter((value): value is string => Boolean(value)),
+    () => [
+      ...[config.backgroundImage, config.eventLogo].filter((value): value is string => Boolean(value)).map((src) => ({ src, video: false })),
+      ...config.sponsors.map((sponsor) => ({ src: sponsor.url, video: sponsor.mediaType === "video" })),
+    ],
     [config.backgroundImage, config.eventLogo, config.sponsors],
   );
 
@@ -436,7 +456,27 @@ export function BrandingStudioEditor({
     const removable = config.layoutElements.filter((element) => ids.includes(element.id) && !element.protected);
     if (!removable.length) return;
     changeLayout(config.layoutElements.filter((element) => !removable.some((item) => item.id === element.id)), true);
+    const removedAssetIds = new Set(removable.filter((element) => element.type === "sponsor" && element.id === `sponsor-${element.assetId}`).map((element) => element.assetId));
+    if (removedAssetIds.size) {
+      const removedAssets = config.sponsors.filter((sponsor) => removedAssetIds.has(sponsor.id));
+      removedAssets.forEach((sponsor) => revokeObjectUrl(sponsor.url));
+      updateConfig({ sponsors: config.sponsors.filter((sponsor) => !removedAssetIds.has(sponsor.id)) });
+    }
     setSelectedElementIds([]);
+  }
+
+  function addCustomTextLayer() {
+    const id = `decor-text-${crypto.randomUUID()}`;
+    const zIndex = Math.max(0, ...config.layoutElements.map((element) => element.zIndex)) + 1;
+    const element = {
+      ...createElement(id, "Teks baru", "custom-text", 0.36, 0.43, 0.28, 0.08, zIndex, "supportingInfo"),
+      content: "Teks baru",
+      protected: false,
+      fontSize: 32,
+      fontWeight: 700,
+    };
+    changeLayout([...config.layoutElements, element]);
+    setSelectedElementIds([id]);
   }
 
   function duplicateSelectedDecorativeElements() {
@@ -720,6 +760,8 @@ export function BrandingStudioEditor({
   function revokeObjectUrl(url: string | null) {
     if (url && objectUrls.current.delete(url)) {
       URL.revokeObjectURL(url);
+      const media = imageCache.current.get(url);
+      if (media instanceof HTMLVideoElement) media.pause();
       imageCache.current.delete(url);
       imageLoads.current.delete(url);
     }
@@ -758,13 +800,14 @@ export function BrandingStudioEditor({
     }
   }
 
-  function addSponsors(files: FileList | null) {
+  function addSponsors(files: FileList | null, position: SponsorPosition = "partner-rail") {
     if (!files?.length) return;
     const additions = Array.from(files).map((file) => ({
       id: `sponsor-${sponsorCounter.current++}`,
       name: file.name,
       url: createObjectUrl(file),
-      position: "partner-rail" as const,
+      mediaType: file.type === "video/mp4" || file.name.toLowerCase().endsWith(".mp4") ? "video" as const : "image" as const,
+      position,
     }));
     const sponsors = [...config.sponsors, ...additions];
     const addedLayers = createDefaultLayout(config.layout, sponsors).filter((element) => additions.some((sponsor) => element.id === `sponsor-${sponsor.id}`));
@@ -833,8 +876,40 @@ export function BrandingStudioEditor({
   }
 
   function setPreset(width: number, height: number) {
-    if (config.orientation === "portrait") updateConfig({ width: height, height: width });
-    else updateConfig({ width, height });
+    const isVideotronPreset = width === 2222 && height === 1667;
+    const nextWidth = isVideotronPreset ? width : config.orientation === "portrait" ? height : width;
+    const nextHeight = isVideotronPreset ? height : config.orientation === "portrait" ? width : height;
+    if (isVideotronPreset) {
+      // Reflow the standard display layers for the requested 4:3 wall while
+      // retaining colors, typography, logos, and user-added decorative layers.
+      const sponsors = config.sponsors.map((sponsor) => sponsor.position === "custom"
+        ? { ...sponsor, position: "partner-rail" as const }
+        : sponsor);
+      const recommended = createDefaultLayout("grid", sponsors);
+      const existingById = new Map(config.layoutElements.map((element) => [element.id, element]));
+      const standardIds = new Set(recommended.map((element) => element.id));
+      const layoutElements = [
+        ...recommended.map((element) => {
+          const previous = existingById.get(element.id);
+          return previous ? {
+            ...element,
+            ...previous,
+            x: element.x,
+            y: element.y,
+            width: element.width,
+            height: element.height,
+            zIndex: element.zIndex,
+          } : element;
+        }),
+        ...config.layoutElements.filter((element) => !standardIds.has(element.id)),
+      ];
+      updateConfig({ width: nextWidth, height: nextHeight, orientation: "landscape", layout: "grid", sponsors, layoutElements });
+      setSelectedElementIds([]);
+      setUndoHistory([]);
+      setRedoHistory([]);
+    } else {
+      updateConfig({ width: nextWidth, height: nextHeight });
+    }
     setValidationMessage("");
   }
 
@@ -1047,18 +1122,32 @@ export function BrandingStudioEditor({
     let cancelled = false;
     const usedFontIds = Object.values(config.typography).map((setting) => setting.fontId).filter((id): id is string => Boolean(id));
     const pendingFont = config.fonts.some((font) => font.status === "loading");
-    const missingImages = imageSources.some((src) => !imageCache.current.has(src));
+    const missingImages = imageSources.some(({ src }) => !imageCache.current.has(src));
     if (pendingFont || missingImages) setPreviewReady(false);
 
-    const requests = imageSources.map((src) => {
+    const requests = imageSources.map(({ src, video }) => {
       if (imageCache.current.has(src)) return Promise.resolve();
       const pending = imageLoads.current.get(src);
       if (pending) return pending;
       const request = new Promise<void>((resolve) => {
-        const image = new Image();
-        image.onload = () => { imageCache.current.set(src, image); imageLoads.current.delete(src); resolve(); };
-        image.onerror = () => { imageLoads.current.delete(src); resolve(); };
-        image.src = src;
+        if (video) {
+          const player = document.createElement("video");
+          player.crossOrigin = "anonymous";
+          player.muted = true;
+          player.loop = true;
+          player.autoplay = true;
+          player.playsInline = true;
+          player.preload = "auto";
+          player.oncanplay = () => { imageCache.current.set(src, player); imageLoads.current.delete(src); void player.play().catch(() => undefined); resolve(); };
+          player.onerror = () => { imageLoads.current.delete(src); resolve(); };
+          player.src = src;
+          player.load();
+        } else {
+          const image = new Image();
+          image.onload = () => { imageCache.current.set(src, image); imageLoads.current.delete(src); resolve(); };
+          image.onerror = () => { imageLoads.current.delete(src); resolve(); };
+          image.src = src;
+        }
       });
       imageLoads.current.set(src, request);
       return request;
@@ -1086,9 +1175,10 @@ export function BrandingStudioEditor({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !selectedTournament) return;
+    const hasVideo = config.sponsors.some((sponsor) => sponsor.mediaType === "video");
     const timer = window.setInterval(() => {
       renderEventDisplayCanvas(canvas, config, selectedTournament.name, imageCache.current, liveCourts, Date.now());
-    }, 1000);
+    }, hasVideo ? 34 : 1000);
     return () => window.clearInterval(timer);
   }, [config, selectedTournament, liveCourts]);
 
@@ -1243,9 +1333,9 @@ export function BrandingStudioEditor({
           </section>
 
           <section className={styles.controlGroup}>
-            <div className={styles.groupTitleRow}><h3><span>05</span> Sponsor</h3><label className={styles.addSponsorButton} htmlFor="sponsor-files">＋ Tambah logo</label></div>
-            <input id="sponsor-files" className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" multiple onChange={(event) => { addSponsors(event.target.files); event.currentTarget.value = ""; }} />
-            {config.sponsors.length === 0 ? <p className={styles.sponsorEmpty}>Upload logo sponsor untuk menambahkannya ke preview.</p> : <div className={styles.sponsorList}>{config.sponsors.map((sponsor) => <article key={sponsor.id} className={styles.sponsorItem}><div className={styles.sponsorThumb}><NextImage src={sponsor.url} alt="" width={42} height={42} unoptimized /></div><div className={styles.sponsorDetails}><b title={sponsor.name}>{sponsor.name}</b><select aria-label={`Posisi sponsor ${sponsor.name}`} value={sponsor.position} onChange={(event) => updateSponsor(sponsor.id, { position: event.target.value as SponsorPosition })}>{SPONSOR_POSITIONS.map((position) => <option key={position.value} value={position.value}>{position.label}</option>)}</select></div><button type="button" className={styles.removeButton} aria-label={`Hapus ${sponsor.name}`} onClick={() => removeSponsor(sponsor)}>×</button></article>)}</div>}
+            <div className={styles.groupTitleRow}><h3><span>05</span> Sponsor & video</h3><label className={styles.addSponsorButton} htmlFor="sponsor-files">＋ Tambah media</label></div>
+              <input id="sponsor-files" className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml,video/mp4,.mp4" multiple onChange={(event) => { addSponsors(event.target.files); event.currentTarget.value = ""; }} />
+            {config.sponsors.length === 0 ? <p className={styles.sponsorEmpty}>Upload logo atau video MP4 sponsor untuk menambahkannya ke preview.</p> : <div className={styles.sponsorList}>{config.sponsors.map((sponsor) => <article key={sponsor.id} className={styles.sponsorItem}><div className={styles.sponsorThumb}>{sponsor.mediaType === "video" ? <video src={sponsor.url} muted autoPlay loop playsInline /> : <NextImage src={sponsor.url} alt="" width={42} height={42} unoptimized />}</div><div className={styles.sponsorDetails}><b title={sponsor.name}>{sponsor.name}</b><select aria-label={`Posisi sponsor ${sponsor.name}`} value={sponsor.position} onChange={(event) => updateSponsor(sponsor.id, { position: event.target.value as SponsorPosition })}>{SPONSOR_POSITIONS.map((position) => <option key={position.value} value={position.value}>{position.label}</option>)}</select></div><button type="button" className={styles.removeButton} aria-label={`Hapus ${sponsor.name}`} onClick={() => removeSponsor(sponsor)}>×</button></article>)}</div>}
           </section>
 
           <section className={styles.controlGroup}>
@@ -1303,7 +1393,15 @@ export function BrandingStudioEditor({
           </section>
 
           <section className={styles.controlGroup}>
-            <div className={styles.groupTitleRow}><h3><span>08</span> Layers</h3><button type="button" className={styles.resetButton} onClick={resetLayout}>Reset layout</button></div>
+            <div className={styles.groupTitleRow}>
+              <h3><span>08</span> Layers</h3>
+              <div className={styles.layerAddActions}>
+                <button type="button" className={styles.resetButton} onClick={addCustomTextLayer}>＋ Teks</button>
+                <label className={styles.addSponsorButton} htmlFor="decorative-image-files">＋ Gambar</label>
+                <input id="decorative-image-files" className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" multiple onChange={(event) => { addSponsors(event.target.files, "custom"); event.currentTarget.value = ""; }} />
+                <button type="button" className={styles.resetButton} onClick={resetLayout}>Reset layout</button>
+              </div>
+            </div>
             <p className={styles.typographyIntro}>Elemen data pertandingan dilindungi dari penghapusan.</p>
             <div className={styles.layerList}>{sortedLayers.map((element) => (
               <div className={`${styles.layerRow} ${selectedElementIds.includes(element.id) ? styles.layerRowActive : ""}`} key={element.id}>
@@ -1319,6 +1417,7 @@ export function BrandingStudioEditor({
 
           {selectedElement && <section className={styles.controlGroup}>
             <div className={styles.panelHeadingCompact}><div><span className={styles.panelEyebrow}>SELECTED LAYER</span><h3>{selectedElement.name}</h3></div><button type="button" className={styles.removeButton} onClick={() => setSelectedElementIds([])}>Clear</button></div>
+            {selectedElement.type === "custom-text" && <label className={styles.fieldLabel}>Isi teks<textarea className={`${styles.textInput} ${styles.selectedTextArea}`} rows={3} maxLength={240} value={selectedElement.content ?? ""} onChange={(event) => updateSelectedElements({ content: event.target.value })} /></label>}
             <div className={styles.propertyGrid}>
               <label><span>X (%)</span><input className={styles.textInput} type="number" min={0} max={100} step={0.1} value={(selectedElement.x * 100).toFixed(1)} onChange={(event) => { const value = Number(event.target.value); if (Number.isFinite(value)) updateSelectedElements({ x: Math.max(0, Math.min(1 - selectedElement.width, value / 100)) }); }} /></label>
               <label><span>Y (%)</span><input className={styles.textInput} type="number" min={0} max={100} step={0.1} value={(selectedElement.y * 100).toFixed(1)} onChange={(event) => { const value = Number(event.target.value); if (Number.isFinite(value)) updateSelectedElements({ y: Math.max(0, Math.min(1 - selectedElement.height, value / 100)) }); }} /></label>

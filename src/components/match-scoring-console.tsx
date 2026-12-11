@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { assignMatchCourtAction, deleteMatchAction, updateMatchScoreAction } from "@/app/actions/matches";
+import { assignMatchCourtAction, deleteMatchAction, saveMatchScheduleAction, setLiveDisplayMatchesAction, updateMatchScoreAction } from "@/app/actions/matches";
 import { MatchDurationBadge } from "@/components/match-duration-badge";
 import type { MatchTiming } from "@/lib/padel/timing";
-import { formatPointDisplay, type MatchScoreState, type PointHistoryEntry } from "@/lib/padel/scoring";
+import { formatPointDisplay, formatSetsSummary, type MatchScoreState, type PointHistoryEntry } from "@/lib/padel/scoring";
 import { createClient } from "@/lib/supabase/client";
 
 export type ScoringMatchItem = {
@@ -18,14 +18,22 @@ export type ScoringMatchItem = {
   court_id: string | null;
   court_label: string;
   referee_label?: string | null;
+  assigned_referee_id?: string | null;
+  court_order?: number;
+  display_selected?: boolean;
+  unavailable_referee_ids?: string[];
+  participants_ready?: boolean;
   category?: string | null;
+  group_name?: string | null;
   participant_format?: "solo" | "team" | null;
   scheduled_at?: string | null;
+  schedule_note?: string | null;
   team_a_name: string;
   team_b_name: string;
   winner_team: string | null;
   score: MatchScoreState | null;
   timing?: MatchTiming | null;
+  finished_at?: string | null;
 };
 
 function displayCategory(category: string | null | undefined) {
@@ -44,22 +52,57 @@ function displayCategory(category: string | null | undefined) {
 export function MatchScoringConsole({
   matches,
   courts,
+  referees = [],
   canAssignCourt = false,
   canDeleteMatch = false,
   readOnly = false,
+  canManageSchedule = false,
 }: {
   matches: ScoringMatchItem[];
   courts: { id: string; tournament_id: string; label: string }[];
+  referees?: { id: string; tournament_id: string; label: string }[];
   isDemo: boolean;
   canAssignCourt?: boolean;
   canDeleteMatch?: boolean;
   readOnly?: boolean;
+  canManageSchedule?: boolean;
 }) {
   const [pending, startTransition] = useTransition();
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [groupFilter, setGroupFilter] = useState("all");
   const router = useRouter();
   const searchParams = useSearchParams();
   const requestedMatchId = searchParams.get("match");
   const tournamentIdsKey = [...new Set(matches.map((match) => match.tournament_id))].join(",");
+  const categoryOptions = [...new Set(matches.map((match) => match.category).filter((value): value is string => Boolean(value)))].sort();
+  const groupOptions = [...new Set(matches
+    .filter((match) => categoryFilter === "all" || match.category === categoryFilter)
+    .map((match) => match.group_name).filter((value): value is string => Boolean(value)))].sort();
+  const filteredMatches = matches.filter((match) =>
+    (categoryFilter === "all" || match.category === categoryFilter)
+    && (groupFilter === "all" || match.group_name === groupFilter));
+  const activeMatches = filteredMatches.filter((match) => match.status !== "completed" && match.status !== "cancelled");
+  const completedMatches = filteredMatches.filter((match) => match.status === "completed")
+    .sort((a, b) => Date.parse(b.finished_at ?? "") - Date.parse(a.finished_at ?? ""));
+  const scheduleLanes = (() => {
+    const activeTournamentIds = new Set(activeMatches.map((match) => match.tournament_id));
+    const courtLanes = courts.filter((court) => activeTournamentIds.has(court.tournament_id)).map((court) => {
+      const laneMatches = activeMatches.filter((match) => match.court_id === court.id && match.tournament_id === court.tournament_id);
+      const tournament = activeMatches.find((match) => match.tournament_id === court.tournament_id)?.tournament_name;
+      return { key: `${court.tournament_id}:${court.id}`, label: court.label, tournament, matches: laneMatches };
+    });
+    const assignedIds = new Set(courtLanes.flatMap((lane) => lane.matches.map((match) => match.id)));
+    const noCourt = activeMatches.filter((match) => !match.court_id || !assignedIds.has(match.id));
+    const groups: { key: string; label: string; tournament?: string; matches: ScoringMatchItem[] }[] = [...courtLanes];
+    if (noCourt.length) groups.push({ key: "unassigned", label: "Belum ditentukan", tournament: undefined, matches: noCourt });
+    for (const lane of groups) {
+      lane.matches.sort((a, b) => (a.status === "live" ? 0 : 1) - (b.status === "live" ? 0 : 1)
+        || (a.court_order ?? Number.MAX_SAFE_INTEGER) - (b.court_order ?? Number.MAX_SAFE_INTEGER)
+        || Date.parse(a.scheduled_at ?? "") - Date.parse(b.scheduled_at ?? "")
+        || (a.match_number ?? 0) - (b.match_number ?? 0));
+    }
+    return groups;
+  })();
 
   useEffect(() => {
     if (!requestedMatchId) return;
@@ -119,6 +162,26 @@ export function MatchScoringConsole({
     });
   }
 
+  function toggleDisplayMatch(tournamentId: string, matchId: string, selected: boolean) {
+    const fd = new FormData();
+    fd.set("tournament_id", tournamentId);
+    fd.set("display_match_ids", JSON.stringify([matchId]));
+    fd.set("mode", selected ? "remove" : "match");
+    startTransition(async () => {
+      await setLiveDisplayMatchesAction(fd);
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const channel = new BroadcastChannel("sepadel-live-sync");
+          channel.postMessage({ type: "display-selection-updated", tournamentId, matchId, at: Date.now() });
+          channel.close();
+        } catch {
+          // Supabase Realtime and route refresh remain the cross-device fallback.
+        }
+      }
+      router.refresh();
+    });
+  }
+
   if (matches.length === 0) {
     return (
       <div className="notice">
@@ -129,35 +192,79 @@ export function MatchScoringConsole({
   }
 
   return (
-    <div className="scoring-grid">
-      {matches.map((match) => {
+    <>
+      <div className="match-list-filters">
+        <label>
+          <span>Kategori</span>
+          <select value={categoryFilter} onChange={(event) => { setCategoryFilter(event.target.value); setGroupFilter("all"); }}>
+            <option value="all">Semua kategori</option>
+            {categoryOptions.map((category) => <option key={category} value={category}>{displayCategory(category)}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Grup</span>
+          <select value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)}>
+            <option value="all">Semua grup</option>
+            {groupOptions.map((group) => <option key={group} value={group}>Grup {group}</option>)}
+          </select>
+        </label>
+        <span className="match-list-count">{filteredMatches.length} pertandingan</span>
+      </div>
+      {activeMatches.length ? <div className="court-schedule-board">
+      {scheduleLanes.map((lane) => <section className="court-schedule-lane" key={lane.key}>
+      <header className="court-schedule-lane-head"><div><h3>{lane.label}</h3>{lane.tournament && <small>{lane.tournament}</small>}</div><span className="court-match-count">{lane.matches.length} match</span></header>
+      <div className="court-schedule-lane-matches">{lane.matches.map((match) => {
         const score = match.score;
         const pts = score ? formatPointDisplay(score) : null;
         const matchCourts = courts.filter((c) => c.tournament_id === match.tournament_id);
 
         return (
           <article id={`match-${match.id}`} key={match.id} className={`scoring-card status-${match.status}`}>
-            <header className="scoring-card-head">
-              <div>
-                <span className="scoring-meta">
-                  {match.tournament_name ? `${match.tournament_name} · ` : ""}
-                  {displayCategory(match.category) ?? match.round_name ?? "Match"}{match.participant_format ? ` · ${match.participant_format === "solo" ? "Solo" : "Team"}` : ""} #{match.match_number ?? "-"} · {match.court_label}
-                  {match.referee_label ? ` · Wasit: ${match.referee_label}` : " · Wasit belum ditetapkan"}
-                  {match.scheduled_at ? ` · ${new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta" }).format(Date.parse(match.scheduled_at))} WIB` : ""}
-                </span>
-                <div className="scoring-badges">
-                  <span className={`match-pill ${match.status}`}>{match.status.toUpperCase()}</span>
-                  {score && (
-                    <span className="match-rule-pill">
-                      {score.scoringMode === "golden_point" ? "Golden Point" : "Advantage"} · Best of{" "}
-                      {score.setsToWin === 2 ? "3" : "1"}
-                    </span>
-                  )}
-                  {pts && <span className="match-rule-pill">{pts.label}</span>}
+            <header className="scoring-card-head match-card-heading">
+              <div className="match-card-heading-main">
+                <div className="match-card-kicker">
+                  <span className="match-number-chip">Match #{match.court_order ?? match.match_number ?? "-"} · {match.court_label}</span>
+                  {match.tournament_name && <span className="match-tournament-name">{match.tournament_name}</span>}
+                  <span className={`match-pill ${match.status}`}>{match.status === "scheduled" ? "Terjadwal" : match.status === "live" ? "Live" : match.status === "completed" ? "Selesai" : match.status}</span>
                   {match.timing && <MatchDurationBadge timing={match.timing} />}
                 </div>
+                <h4 className="match-card-title">{displayCategory(match.category) ?? match.round_name ?? "Pertandingan"}{match.group_name ? <span> · Grup {match.group_name}</span> : null}</h4>
+                <div className="match-card-context">
+                  {match.referee_label ? <span>Wasit: {match.referee_label}</span> : <span className="is-unassigned">Wasit belum dipilih</span>}
+                  {match.scheduled_at && <span>{new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta" }).format(Date.parse(match.scheduled_at))} WIB</span>}
+                  {!match.scheduled_at && match.schedule_note && <span>{match.schedule_note}</span>}
+                </div>
               </div>
-              <div className="record-actions">
+              {!readOnly && canDeleteMatch && (
+                <form action={deleteMatchAction}>
+                  <input type="hidden" name="tournament_id" value={match.tournament_id} />
+                  <input type="hidden" name="match_id" value={match.id} />
+                  <button type="submit" className="mini-danger-btn" title="Hapus match">Hapus</button>
+                </form>
+              )}
+            </header>
+
+            {canManageSchedule && match.status !== "completed" && match.status !== "cancelled" && (
+              <form action={saveMatchScheduleAction} className="match-schedule-controls match-schedule-controls-card">
+                <input type="hidden" name="tournament_id" value={match.tournament_id} />
+                <input type="hidden" name="match_id" value={match.id} />
+                <label className="match-schedule-field"><span>Court</span><select name="court_id" aria-label="Court pertandingan" defaultValue={match.court_id ?? ""} disabled={pending}>
+                  <option value="">Pilih court</option>
+                  {matchCourts.map((court) => <option key={court.id} value={court.id}>{court.label}</option>)}
+                </select></label>
+                <label className="match-schedule-field"><span>Wasit</span><select name="assigned_referee_id" aria-label="Wasit pertandingan" defaultValue={match.assigned_referee_id ?? ""} disabled={pending}>
+                  <option value="">Ikuti wasit court</option>
+                  {referees.filter((referee) => referee.tournament_id === match.tournament_id
+                    && (!match.unavailable_referee_ids?.includes(referee.id) || referee.id === match.assigned_referee_id)).map((referee) => <option key={referee.id} value={referee.id}>{referee.label}</option>)}
+                </select></label>
+                <label className="match-schedule-field order-field"><span>Urutan</span><input type="number" name="court_order" min="1" max="999" defaultValue={match.court_order ?? match.match_number ?? 1} disabled={pending} /></label>
+                <label className="match-schedule-field time-field"><span>Tanggal & waktu</span><input aria-label="Tanggal dan waktu" type="datetime-local" name="scheduled_at" defaultValue={match.scheduled_at ? new Date(Date.parse(match.scheduled_at) - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : ""} disabled={pending} /></label>
+                <input type="hidden" name="timezone_offset_minutes" value={new Date().getTimezoneOffset()} />
+                <button type="submit" className="secondary-button schedule-save-button" disabled={pending}>{pending ? "Menyimpan…" : "Simpan jadwal"}</button>
+              </form>
+            )}
+
+            <div className="match-card-actions">
                 {!readOnly && canAssignCourt && matchCourts.length > 0 && (
                   <select
                     aria-label={`Pilih court untuk match ${match.match_number ?? match.id}`}
@@ -174,24 +281,14 @@ export function MatchScoringConsole({
                     ))}
                   </select>
                 )}
-                {!readOnly && canDeleteMatch && (
-                  <form action={deleteMatchAction}>
-                    <input type="hidden" name="tournament_id" value={match.tournament_id} />
-                    <input type="hidden" name="match_id" value={match.id} />
-                    <button type="submit" className="mini-danger-btn" title="Hapus match">
-                      Hapus
-                    </button>
-                  </form>
-                )}
-              </div>
-            </header>
+            </div>
 
             {score && pts ? (
               <>
                 <div className="scoreboard-table">
                   <div className="scoreboard-row scoreboard-head">
                     <span>TEAM</span>
-                    {score.sets.map((_, i) => (
+                    {score.setsToWin !== 1 && score.sets.map((_, i) => (
                       <span key={`s-h-${i}`}>S{i + 1}</span>
                     ))}
                     {!score.winner && <span>GAME</span>}
@@ -202,7 +299,7 @@ export function MatchScoringConsole({
                       {score.serving === "A" && !score.winner && <i className="serve-dot" title="Serving" />}
                       <b>{match.team_a_name}</b>
                     </span>
-                    {score.sets.map((s, i) => (
+                    {score.setsToWin !== 1 && score.sets.map((s, i) => (
                       <span key={`a-s-${i}`} className="set-val">{s.a}</span>
                     ))}
                     {!score.winner && <span className="game-val">{score.currentSetGames.a}</span>}
@@ -213,7 +310,7 @@ export function MatchScoringConsole({
                       {score.serving === "B" && !score.winner && <i className="serve-dot" title="Serving" />}
                       <b>{match.team_b_name}</b>
                     </span>
-                    {score.sets.map((s, i) => (
+                    {score.setsToWin !== 1 && score.sets.map((s, i) => (
                       <span key={`b-s-${i}`} className="set-val">{s.b}</span>
                     ))}
                     {!score.winner && <span className="game-val">{score.currentSetGames.b}</span>}
@@ -235,41 +332,17 @@ export function MatchScoringConsole({
                 {!readOnly && <div className="scoring-controls">
                   {!score.winner && (
                     <>
-                      {match.status === "scheduled" && (
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          disabled={pending}
-                          onClick={() => triggerScoreOp(match.tournament_id, match.id, "start_live")}
-                        >
-                          ▶ Mulai Live
+                      {match.status === "live" && <>
+                        <button type="button" className="primary-button" disabled={pending} onClick={() => triggerScoreOp(match.tournament_id, match.id, "point_a")}>
+                          +1 Poin {match.team_a_name.split(" (")[0]}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        className="primary-button"
-                        disabled={pending}
-                        onClick={() => triggerScoreOp(match.tournament_id, match.id, "point_a")}
-                      >
-                        +1 Poin {match.team_a_name.split(" (")[0]}
-                      </button>
-                      <button
-                        type="button"
-                        className="primary-button"
-                        disabled={pending}
-                        onClick={() => triggerScoreOp(match.tournament_id, match.id, "point_b")}
-                      >
-                        +1 Poin {match.team_b_name.split(" (")[0]}
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        disabled={pending}
-                        onClick={() => triggerScoreOp(match.tournament_id, match.id, "toggle_serve")}
-                        title="Pindah giliran servis"
-                      >
-                        ⇄ Serve
-                      </button>
+                        <button type="button" className="primary-button" disabled={pending} onClick={() => triggerScoreOp(match.tournament_id, match.id, "point_b")}>
+                          +1 Poin {match.team_b_name.split(" (")[0]}
+                        </button>
+                        <button type="button" className="secondary-button" disabled={pending} onClick={() => triggerScoreOp(match.tournament_id, match.id, "toggle_serve")} title="Pindah giliran servis">
+                          ⇄ Serve
+                        </button>
+                      </>}
                     </>
                   )}
                   <button
@@ -325,16 +398,7 @@ export function MatchScoringConsole({
                   Winner: <b>{match.winner_team ?? "Belum ditentukan"}</b>
                 </p>
                 <div className="scoring-controls">
-                  {match.status !== "live" && match.status !== "completed" && (
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      disabled={pending}
-                      onClick={() => triggerScoreOp(match.tournament_id, match.id, "start_live")}
-                    >
-                      ▶ Set Live
-                    </button>
-                  )}
+                  {match.status === "scheduled" && <span className="match-display-waiting">Menunggu wasit memulai dari panel scoring</span>}
                   {match.status !== "completed" && (
                     <form
                       onSubmit={(e) => {
@@ -355,10 +419,39 @@ export function MatchScoringConsole({
                 </div>
               </div>
             )}
+            {canManageSchedule && match.status === "scheduled" && match.court_id && (
+              <div className="match-display-actions">
+                  <button type="button" className={match.display_selected ? "secondary-button display-match-button is-selected" : "primary-button display-match-button"} disabled={pending || (!match.display_selected && !match.participants_ready)} onClick={() => toggleDisplayMatch(match.tournament_id, match.id, Boolean(match.display_selected))}>{match.display_selected ? "✓ Sembunyikan dari videotron" : "▣ Tampilkan di videotron"}</button>
+                {match.display_selected && <span className="match-display-waiting">UPCOMING NEXT · MENUNGGU WASIT</span>}
+              </div>
+            )}
           </article>
         );
-      })}
-    </div>
+      })}</div></section>)}
+      </div> : <div className="notice"><span>i</span><p>{completedMatches.length ? "Semua pertandingan pada filter ini sudah selesai. Riwayatnya ada di bawah." : "Tidak ada match untuk filter kategori dan grup ini."}</p></div>}
+      {completedMatches.length > 0 && <section className="completed-match-archive" aria-labelledby="completed-match-title">
+        <header className="completed-match-archive-head">
+          <div><span className="section-overline">ARSIP PERTANDINGAN</span><h3 id="completed-match-title">Match selesai</h3><p>{completedMatches.length} pertandingan · pemenang dan riwayat skor</p></div>
+        </header>
+        <div className="completed-match-grid">
+          {completedMatches.map((match) => (
+            <article className="completed-match-card" key={match.id}>
+              <header>
+                <div><span className="completed-match-kicker">{match.court_label} · Match #{match.court_order ?? match.match_number ?? "–"}</span><h4>{displayCategory(match.category) ?? match.round_name ?? "Pertandingan"}{match.group_name ? ` · Grup ${match.group_name}` : ""}</h4></div>
+                <span className="completed-match-badge">MATCH COMPLETED</span>
+              </header>
+              <div className="completed-result-row"><span className={match.winner_team === match.team_a_name ? "is-match-winner" : ""}>{match.team_a_name}</span><b>{match.score ? formatSetsSummary(match.score) : "—"}</b></div>
+              <div className="completed-result-row"><span className={match.winner_team === match.team_b_name ? "is-match-winner" : ""}>{match.team_b_name}</span><b>{match.score ? formatSetsSummary(match.score) : "—"}</b></div>
+              <p className="completed-match-winner">🏆 Pemenang: <strong>{match.winner_team ?? "Belum tercatat"}</strong></p>
+              {match.score?.pointHistory?.length ? <details className="completed-score-history">
+                <summary>Lihat riwayat skor per game</summary>
+                <PointHistoryRows entries={match.score.pointHistory} teamA={match.team_a_name} teamB={match.team_b_name} />
+              </details> : <p className="completed-history-empty">Riwayat poin tidak tersedia untuk pertandingan ini.</p>}
+            </article>
+          ))}
+        </div>
+      </section>}
+    </>
   );
 }
 

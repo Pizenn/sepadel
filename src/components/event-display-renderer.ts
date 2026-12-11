@@ -1,6 +1,19 @@
 import type { EditorConfig } from "./branding-studio-editor";
 import type { LiveCourtCardData } from "@/lib/live-display/data";
 
+export type DisplayMedia = HTMLImageElement | HTMLVideoElement;
+export type DisplayMediaCache = Map<string, DisplayMedia>;
+
+function compactDisplayName(name: string | null | undefined) {
+  const value = name?.trim() ?? "";
+  if (!value || /^(?:—|BYE|TBD\b|Winner Match #|Menunggu\b|BELUM DITENTUKAN\b)/i.test(value)) return value || "—";
+  return value
+    .split(/\s*(?:\/|&|\+)\s*/)
+    .filter(Boolean)
+    .map((person) => person.trim().split(/\s+/)[0])
+    .join(" / ");
+}
+
 function fontFamily(config: EditorConfig, fontId: string | null) {
   if (!fontId) return "Arial, sans-serif";
   const font = config.fonts.find((item) => item.id === fontId && item.status === "ready");
@@ -9,22 +22,28 @@ function fontFamily(config: EditorConfig, fontId: string | null) {
 
 function drawContain(
   context: CanvasRenderingContext2D,
-  image: HTMLImageElement,
+  image: DisplayMedia,
   x: number,
   y: number,
   maxWidth: number,
   maxHeight: number,
 ) {
-  const scale = Math.min(maxWidth / image.naturalWidth, maxHeight / image.naturalHeight);
-  const width = image.naturalWidth * scale;
-  const height = image.naturalHeight * scale;
+  const mediaWidth = image instanceof HTMLVideoElement ? image.videoWidth : image.naturalWidth;
+  const mediaHeight = image instanceof HTMLVideoElement ? image.videoHeight : image.naturalHeight;
+  if (!mediaWidth || !mediaHeight) return;
+  const scale = Math.min(maxWidth / mediaWidth, maxHeight / mediaHeight);
+  const width = mediaWidth * scale;
+  const height = mediaHeight * scale;
   context.drawImage(image, x + (maxWidth - width) / 2, y + (maxHeight - height) / 2, width, height);
 }
 
-function drawCover(context: CanvasRenderingContext2D, image: HTMLImageElement, width: number, height: number) {
-  const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
-  const drawWidth = image.naturalWidth * scale;
-  const drawHeight = image.naturalHeight * scale;
+function drawCover(context: CanvasRenderingContext2D, image: DisplayMedia, width: number, height: number) {
+  const mediaWidth = image instanceof HTMLVideoElement ? image.videoWidth : image.naturalWidth;
+  const mediaHeight = image instanceof HTMLVideoElement ? image.videoHeight : image.naturalHeight;
+  if (!mediaWidth || !mediaHeight) return;
+  const scale = Math.max(width / mediaWidth, height / mediaHeight);
+  const drawWidth = mediaWidth * scale;
+  const drawHeight = mediaHeight * scale;
   context.drawImage(image, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
 }
 
@@ -32,7 +51,7 @@ export function renderEventDisplayCanvas(
   canvas: HTMLCanvasElement,
   config: EditorConfig,
   tournamentName: string,
-  images: Map<string, HTMLImageElement>,
+  images: DisplayMediaCache,
   courts: LiveCourtCardData[],
   nowMs: number,
 ) {
@@ -87,28 +106,22 @@ export function renderEventDisplayCanvas(
     } else if (element.type === "sponsor") {
       const sponsor = config.sponsors.find((item) => item.id === element.assetId);
       const image = sponsor ? images.get(sponsor.url) : null;
-      if (image && sponsor) {
-        drawContain(context, image, x, y, boxWidth, boxHeight * 0.78);
-        context.fillStyle = element.color;
-        context.font = `${element.fontWeight} ${Math.min(element.fontSize * resolutionScale, boxHeight * 0.18)}px ${fontFamily(config, config.typography.sponsorCaptions.fontId)}`;
-        context.textAlign = element.textAlign;
-        context.textBaseline = "bottom";
-        context.fillText(sponsor.name, element.textAlign === "left" ? x : element.textAlign === "right" ? x + boxWidth : centerX, y + boxHeight, boxWidth);
-      }
+      if (image) drawContain(context, image, x, y, boxWidth, boxHeight);
     } else if (element.fontElement) {
       let text = "";
       const courtNumber = Number(element.id.match(/(?:court-name|players|scoreboard|support|match-timer)-(\d+)/)?.[1] ?? 0);
       const court = courtNumber > 0 ? courts.find((item) => item.courtNumber === courtNumber) : undefined;
       if (element.type === "event-title") text = config.eventName.trim() || tournamentName || "Event name";
       else if (element.type === "header") text = config.headerText.trim() || "LIVE SCORES · MULTI-COURT TOURNAMENT";
+      else if (element.type === "custom-text") text = element.content ?? element.name;
       else if (element.type === "footer") {
         const liveTicker = courts.filter((item) => item.matchStatus !== "idle").map((item) => {
-          if (item.matchStatus === "completed") return `${item.courtName}: PEMENANG ${item.winnerName ?? "BELUM DITENTUKAN"}`;
+          if (item.matchStatus === "completed") return `${item.courtName}: PEMENANG ${compactDisplayName(item.winnerName ?? "BELUM DITENTUKAN")}`;
           if (item.matchStatus === "upcoming") {
-            return `${item.courtName}: UPCOMING NEXT · ${item.teamA} vs ${item.teamB}`;
+            return `${item.courtName}: LIVE · MENUNGGU WASIT · ${compactDisplayName(item.teamA)} vs ${compactDisplayName(item.teamB)}`;
           }
           const score = `${item.currentGames?.a ?? 0}-${item.currentGames?.b ?? 0} ${item.pointsA}-${item.pointsB}`;
-          return `${item.courtName}: ${item.teamA} vs ${item.teamB} · ${score}`;
+          return `${item.courtName}: ${compactDisplayName(item.teamA)} vs ${compactDisplayName(item.teamB)} · ${score}`;
         }).join("     •     ");
         text = config.footerText.trim() || liveTicker || "LIVE SCORES  •  PERTANDINGAN AKAN TAMPIL DI SINI";
       }
@@ -117,16 +130,16 @@ export function renderEventDisplayCanvas(
       else if (element.type === "sponsor-placeholder") text = config.sponsors.length ? "" : "OFFICIAL PARTNER";
       else if (element.type === "court-name") text = (court?.courtName ?? `COURT ${courtNumber}`).toUpperCase();
       else if (element.type === "player-names") text = court
-        ? `${court.serving === "A" ? "● " : "  "}${court.teamA}${court.teamB && court.teamB !== "—" ? `\n${court.serving === "B" ? "● " : "  "}${court.teamB}` : ""}`
+        ? `${court.serving === "A" ? "● " : "  "}${compactDisplayName(court.teamA)}${court.teamB && court.teamB !== "—" ? `\n${court.serving === "B" ? "● " : "  "}${compactDisplayName(court.teamB)}` : ""}`
         : "MENUNGGU PERTANDINGAN";
       else if (element.type === "scoreboard") text = "";
       else if (element.type === "supporting-info") text = court
         ? court.matchStatus === "completed"
-          ? `PEMENANG · ${(court.winnerName || "BELUM DITENTUKAN").toUpperCase()}`
+          ? `PEMENANG · ${compactDisplayName(court.winnerName || "BELUM DITENTUKAN").toUpperCase()}`
           : court.matchStatus === "idle"
           ? "COURT SIAP · MENUNGGU MATCH"
           : court.matchStatus === "upcoming"
-          ? "UPCOMING NEXT"
+          ? "LIVE · MENUNGGU WASIT"
           : `${court.sets.length ? `SETS ${court.sets.map(({ a, b }) => `${a}–${b}`).join(" / ")} · ` : ""}${court.matchStatus.toUpperCase()} · SERVE ${court.serving ?? "A"}${court.matchStatus === "live" ? " · IN PLAY" : ""}`
         : "BELUM ADA DATA MATCH";
       else if (element.type === "match-timer") {
@@ -141,7 +154,7 @@ export function renderEventDisplayCanvas(
         const pad = (value: number) => String(value).padStart(2, "0");
         const duration = hours > 0 ? `${pad(hours)}:${pad(minutes)}:${pad(remainder)}` : `${pad(minutes)}:${pad(remainder)}`;
         text = court?.matchStatus === "upcoming"
-          ? "UPCOMING NEXT"
+          ? "MENUNGGU WASIT"
           : court?.matchStatus === "live" || court?.matchStatus === "paused" || court?.matchStatus === "completed"
             ? `WAKTU ${duration}`
             : court ? "WAKTU 00:00" : "WAKTU —:—";
@@ -162,7 +175,8 @@ export function renderEventDisplayCanvas(
         const rowCenters = rows.length > 1 ? [0.43, 0.78] : [0.6];
         rows.forEach((row, index) => context.fillText(row, x, y + boxHeight * rowCenters[index], boxWidth));
       } else if (element.type === "scoreboard") {
-        const labels = ["SET 1", "SET 2", "SET 3", "GAME", "POINT"];
+        const singleSet = court?.setsToWin === 1;
+        const labels = singleSet ? ["GAME", "POINT"] : ["SET 1", "SET 2", "SET 3", "GAME", "POINT"];
         const columns = labels.length;
         const colWidth = boxWidth / columns;
         const scale = resolutionScale;
@@ -179,7 +193,7 @@ export function renderEventDisplayCanvas(
           const centerY = y + boxHeight * (rowIndex === 0 ? 0.43 : 0.78);
           context.fillStyle = element.type === "scoreboard" ? config.primaryColor : element.color;
           context.font = `700 ${Math.max(13, Math.min(element.fontSize * scale, boxHeight * 0.28))}px ${fontFamily(config, config.typography.scoreNumbers.fontId)}`;
-          const values: string[] = [0, 1, 2].map((index) => String(court?.sets[index]?.[side] ?? "—"));
+          const values: string[] = singleSet ? [] : [0, 1, 2].map((index) => String(court?.sets[index]?.[side] ?? "—"));
           values.push(String(court?.currentGames?.[side] ?? "—"));
           values.push(court?.matchStatus === "idle" ? "—" : court?.matchStatus === "completed" ? "—" : point ?? "0");
           values.forEach((value, index) => context.fillText(String(value), x + colWidth * (index + 0.5), centerY, colWidth));

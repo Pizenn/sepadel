@@ -13,6 +13,7 @@ export type MatchScoreSnapshot = {
   currentSetGames: { a: number; b: number };
   currentGamePoints: { a: number; b: number };
   isTieBreak: boolean;
+  isMatchTieBreak?: boolean;
   serving: TeamSide;
   winner: TeamSide | null;
   winReason: WinReason | null;
@@ -33,6 +34,10 @@ export type PointHistoryEntry = {
 export type MatchScoreState = MatchScoreSnapshot & {
   scoringMode: ScoringMode;
   setsToWin: 1 | 2;
+  targetGames: number;
+  tieBreakAt: number | null;
+  tieBreakPoints: 7 | 10;
+  decidingMatchTieBreak: boolean;
   history: MatchScoreSnapshot[];
   pointHistory: PointHistoryEntry[];
 };
@@ -47,6 +52,11 @@ export function createInitialScoreState(options?: {
   currentSetGames?: { a: number; b: number };
   currentGamePoints?: { a: number; b: number };
   isTieBreak?: boolean;
+  isMatchTieBreak?: boolean;
+  targetGames?: number;
+  tieBreakAt?: number | null;
+  tieBreakPoints?: 7 | 10;
+  decidingMatchTieBreak?: boolean;
   winner?: TeamSide | null;
   winReason?: WinReason | null;
 }): MatchScoreState {
@@ -55,13 +65,40 @@ export function createInitialScoreState(options?: {
     currentSetGames: options?.currentSetGames ? { ...options.currentSetGames } : { a: 0, b: 0 },
     currentGamePoints: options?.currentGamePoints ? { ...options.currentGamePoints } : { a: 0, b: 0 },
     isTieBreak: options?.isTieBreak ?? false,
+    isMatchTieBreak: options?.isMatchTieBreak ?? false,
     serving: options?.serving ?? "A",
     scoringMode: options?.scoringMode ?? "golden_point",
     setsToWin: options?.setsToWin ?? 2,
+    targetGames: options?.targetGames ?? 6,
+    tieBreakAt: options?.tieBreakAt === undefined ? 6 : options.tieBreakAt,
+    tieBreakPoints: options?.tieBreakPoints ?? 7,
+    decidingMatchTieBreak: options?.decidingMatchTieBreak ?? false,
     winner: options?.winner ?? null,
     winReason: options?.winReason ?? null,
     history: [],
     pointHistory: [],
+  };
+}
+
+export function normalizeScoreState(value: unknown, rules?: Parameters<typeof createInitialScoreState>[0]): MatchScoreState {
+  const defaults = createInitialScoreState(rules);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return defaults;
+  const saved = value as Partial<MatchScoreState>;
+  const hasPersistedRuleSet = typeof saved.targetGames === "number" && saved.tieBreakAt !== undefined;
+  return {
+    ...defaults,
+    ...saved,
+    sets: Array.isArray(saved.sets) ? saved.sets : defaults.sets,
+    currentSetGames: saved.currentSetGames && typeof saved.currentSetGames === "object" ? saved.currentSetGames : defaults.currentSetGames,
+    currentGamePoints: saved.currentGamePoints && typeof saved.currentGamePoints === "object" ? saved.currentGamePoints : defaults.currentGamePoints,
+    history: Array.isArray(saved.history) ? saved.history : [],
+    pointHistory: Array.isArray(saved.pointHistory) ? saved.pointHistory : [],
+    scoringMode: hasPersistedRuleSet ? (saved.scoringMode === "advantage" ? "advantage" : "golden_point") : rules?.scoringMode ?? defaults.scoringMode,
+    setsToWin: hasPersistedRuleSet ? (saved.setsToWin === 1 ? 1 : 2) : rules?.setsToWin ?? defaults.setsToWin,
+    targetGames: typeof saved.targetGames === "number" ? saved.targetGames : rules?.targetGames ?? defaults.targetGames,
+    tieBreakAt: saved.tieBreakAt !== undefined ? saved.tieBreakAt : rules && "tieBreakAt" in rules ? rules.tieBreakAt ?? null : defaults.tieBreakAt,
+    tieBreakPoints: saved.tieBreakPoints === 10 ? 10 : rules?.tieBreakPoints ?? defaults.tieBreakPoints,
+    decidingMatchTieBreak: typeof saved.decidingMatchTieBreak === "boolean" ? saved.decidingMatchTieBreak : rules?.decidingMatchTieBreak ?? defaults.decidingMatchTieBreak,
   };
 }
 
@@ -75,6 +112,7 @@ function cloneSnapshot(state: MatchScoreSnapshot): MatchScoreSnapshot {
     currentSetGames: { ...state.currentSetGames },
     currentGamePoints: { ...state.currentGamePoints },
     isTieBreak: state.isTieBreak,
+    isMatchTieBreak: state.isMatchTieBreak,
     serving: state.serving,
     winner: state.winner,
     winReason: state.winReason,
@@ -106,6 +144,10 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
   const games = { ...state.currentSetGames };
   const sets = state.sets.map((s) => ({ ...s }));
   let isTieBreak = state.isTieBreak;
+  const isMatchTieBreak = state.isMatchTieBreak ?? false;
+  const tieBreakPoints = state.tieBreakPoints ?? 7;
+  const tieBreakAt = state.tieBreakAt === undefined ? 6 : state.tieBreakAt;
+  const targetGames = state.targetGames ?? 6;
   let serving = state.serving;
 
   if (isTieBreak) {
@@ -115,7 +157,12 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
     if (totalTbPoints % 2 === 1) {
       serving = serving === "A" ? "B" : "A";
     }
-    if (pts[sideKey] >= 7 && pts[sideKey] - pts[otherKey] >= 2) {
+    if (pts[sideKey] >= tieBreakPoints && pts[sideKey] - pts[otherKey] >= 2) {
+      if (isMatchTieBreak) {
+        const matchTieBreakSet = { a: side === "A" ? 1 : 0, b: side === "B" ? 1 : 0, tieBreak: { a: pts.a, b: pts.b } };
+        const sets = [...state.sets, matchTieBreakSet];
+        return { ...state, sets, currentSetGames: { a: 0, b: 0 }, currentGamePoints: { a: 0, b: 0 }, isTieBreak: false, isMatchTieBreak: false, serving, winner: side, winReason: "normal", history };
+      }
       games[sideKey] += 1;
       sets.push({
         a: games.a,
@@ -129,6 +176,7 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
         currentSetGames: { a: 0, b: 0 },
         currentGamePoints: { a: 0, b: 0 },
         isTieBreak: false,
+        isMatchTieBreak: false,
         serving: serving === "A" ? "B" : "A",
         winner,
         winReason: winner ? "normal" : null,
@@ -178,8 +226,12 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
   pts.b = 0;
   serving = serving === "A" ? "B" : "A";
 
-  // Check if set is won (6+ games with 2-game lead, or 7-5)
-  if (games[sideKey] >= 6 && games[sideKey] - games[otherKey] >= 2) {
+  // Formats with a tie-break at the target (for example 6-6) require a
+  // two-game lead before that point. Other Boto formats explicitly allow a
+  // one-game lead at the target (for example 4-3 or 6-5).
+  const requiredLead = tieBreakAt === null ? 1 : 2;
+  const setWon = games[sideKey] >= targetGames && games[sideKey] - games[otherKey] >= requiredLead;
+  if (setWon) {
     sets.push({ a: games.a, b: games.b });
     const winner = checkMatchWinner(sets, state.setsToWin);
     return {
@@ -188,6 +240,7 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
       currentSetGames: { a: 0, b: 0 },
       currentGamePoints: { a: 0, b: 0 },
       isTieBreak: false,
+      isMatchTieBreak: false,
       serving,
       winner,
       winReason: winner ? "normal" : null,
@@ -195,8 +248,13 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
     };
   }
 
-  // Check for 6-6 tie-break
-  if (games.a === 6 && games.b === 6) {
+  // A category can require a tie-break at a different game target, or no tie-break at all.
+  if (tieBreakAt !== null && games.a === tieBreakAt && games.b === tieBreakAt) {
+    const decidedSets = checkMatchWinner(sets, state.setsToWin);
+    if (state.decidingMatchTieBreak && !decidedSets && sets.filter((set) => set.a > set.b).length === 1 && sets.filter((set) => set.b > set.a).length === 1) {
+      isTieBreak = true;
+      return { ...state, currentSetGames: games, currentGamePoints: { a: 0, b: 0 }, isTieBreak, isMatchTieBreak: true, serving, history };
+    }
     isTieBreak = true;
   }
 
@@ -225,7 +283,7 @@ export function awardPoint(state: MatchScoreState, side: TeamSide): MatchScoreSt
   let pointsA: string;
   let pointsB: string;
 
-  if (state.isTieBreak) {
+    if (state.isTieBreak) {
     pointsA = String(state.currentGamePoints.a + (side === "A" ? 1 : 0));
     pointsB = String(state.currentGamePoints.b + (side === "B" ? 1 : 0));
   } else {
@@ -274,6 +332,31 @@ export function setWalkoverOrRetirement(
   };
 }
 
+/** Decide an early finish by sets, games, then points won; return null on a tie. */
+export function determinePointsLeader(state: MatchScoreState): TeamSide | null {
+  const totals = { a: { sets: 0, games: 0, points: 0 }, b: { sets: 0, games: 0, points: 0 } };
+  for (const set of state.sets) {
+    totals.a.games += set.a;
+    totals.b.games += set.b;
+    if (set.a > set.b) totals.a.sets += 1;
+    if (set.b > set.a) totals.b.sets += 1;
+  }
+  totals.a.games += state.currentSetGames.a;
+  totals.b.games += state.currentSetGames.b;
+  for (const point of state.pointHistory ?? []) {
+    totals[point.pointWinner === "A" ? "a" : "b"].points += 1;
+  }
+  const compare = (key: keyof typeof totals.a) => totals.a[key] - totals.b[key];
+  return compare("sets") > 0 ? "A"
+    : compare("sets") < 0 ? "B"
+      : compare("games") > 0 ? "A"
+        : compare("games") < 0 ? "B"
+          : compare("points") > 0 ? "A"
+            : compare("points") < 0 ? "B"
+              : state.currentGamePoints.a > state.currentGamePoints.b ? "A"
+                : state.currentGamePoints.b > state.currentGamePoints.a ? "B" : null;
+}
+
 export function formatPointDisplay(state: MatchScoreState): { a: string; b: string; label: string } {
   if (state.winner) {
     return {
@@ -282,7 +365,7 @@ export function formatPointDisplay(state: MatchScoreState): { a: string; b: stri
       label: state.winReason === "walkover" ? "Walkover" : state.winReason === "retirement" ? "Retired" : "Final",
     };
   }
-  if (state.isTieBreak) {
+    if (state.isTieBreak) {
     return {
       a: String(state.currentGamePoints.a),
       b: String(state.currentGamePoints.b),
@@ -323,6 +406,8 @@ export type StandingRow = {
   setsLost: number;
   gamesWon: number;
   gamesLost: number;
+  smallPointsWon: number;
+  smallPointsLost: number;
   points: number;
 };
 
@@ -339,8 +424,9 @@ export function calculateStandings(
   }[],
 ): StandingRow[] {
   const map = new Map<string, StandingRow>();
+  const rowsByName = new Map<string, StandingRow[]>();
   for (const team of teams) {
-    map.set(team.team_name, {
+    const row: StandingRow = {
       teamId: team.id,
       teamName: team.team_name,
       category: team.category,
@@ -351,27 +437,46 @@ export function calculateStandings(
       setsLost: 0,
       gamesWon: 0,
       gamesLost: 0,
+      smallPointsWon: 0,
+      smallPointsLost: 0,
       points: 0,
-    });
+    };
+    map.set(team.id, row);
+    rowsByName.set(team.team_name, [...(rowsByName.get(team.team_name) ?? []), row]);
   }
+
+  const headToHead = new Map<string, string>();
 
   for (const match of matches) {
     if (match.status !== "completed" || !match.winner_team) continue;
-    const teamA = match.team_a_name ? map.get(match.team_a_name) : undefined;
-    const teamB = match.team_b_name ? map.get(match.team_b_name) : undefined;
+    const teamA = (match.team_a_id ? map.get(match.team_a_id) : undefined)
+      ?? (match.team_a_name && rowsByName.get(match.team_a_name)?.length === 1 ? rowsByName.get(match.team_a_name)?.[0] : undefined);
+    const teamB = (match.team_b_id ? map.get(match.team_b_id) : undefined)
+      ?? (match.team_b_name && rowsByName.get(match.team_b_name)?.length === 1 ? rowsByName.get(match.team_b_name)?.[0] : undefined);
     if (!teamA && !teamB) continue;
 
     if (teamA) teamA.played += 1;
     if (teamB) teamB.played += 1;
 
-    if (teamA && match.winner_team === teamA.teamName) {
+    const winnerSide = match.score?.winner
+      ?? (match.winner_team === teamA?.teamName && match.winner_team !== teamB?.teamName ? "A"
+        : match.winner_team === teamB?.teamName && match.winner_team !== teamA?.teamName ? "B" : null);
+    if (teamA && winnerSide === "A") {
       teamA.won += 1;
       teamA.points += 3;
-      if (teamB) teamB.lost += 1;
-    } else if (teamB && match.winner_team === teamB.teamName) {
+      if (teamB) {
+        teamB.lost += 1;
+        headToHead.set(`${teamA.teamId}:${teamB.teamId}`, teamA.teamId);
+        headToHead.set(`${teamB.teamId}:${teamA.teamId}`, teamA.teamId);
+      }
+    } else if (teamB && winnerSide === "B") {
       teamB.won += 1;
       teamB.points += 3;
-      if (teamA) teamA.lost += 1;
+      if (teamA) {
+        teamA.lost += 1;
+        headToHead.set(`${teamA.teamId}:${teamB.teamId}`, teamB.teamId);
+        headToHead.set(`${teamB.teamId}:${teamA.teamId}`, teamB.teamId);
+      }
     }
 
     if (match.score) {
@@ -389,17 +494,44 @@ export function calculateStandings(
           else if (s.a > s.b) teamB.setsLost += 1;
         }
       }
+      for (const point of match.score.pointHistory ?? []) {
+        if (teamA) {
+          if (point.pointWinner === "A") teamA.smallPointsWon += 1;
+          else teamA.smallPointsLost += 1;
+        }
+        if (teamB) {
+          if (point.pointWinner === "B") teamB.smallPointsWon += 1;
+          else teamB.smallPointsLost += 1;
+        }
+      }
     }
   }
 
-  return [...map.values()].sort((a, b) => {
-    if (b.points !== a.points) return b.points - a.points;
-    const setDiffA = a.setsWon - a.setsLost;
-    const setDiffB = b.setsWon - b.setsLost;
-    if (setDiffB !== setDiffA) return setDiffB - setDiffA;
-    const gameDiffA = a.gamesWon - a.gamesLost;
-    const gameDiffB = b.gamesWon - b.gamesLost;
-    if (gameDiffB !== gameDiffA) return gameDiffB - gameDiffA;
-    return a.teamName.localeCompare(b.teamName);
-  });
+  const rows = [...map.values()];
+  const winRate = (row: StandingRow) => row.played > 0 ? row.won / row.played : 0;
+  const ranked = [...rows].sort((a, b) => winRate(b) - winRate(a));
+  const output: StandingRow[] = [];
+  for (let index = 0; index < ranked.length;) {
+    const rate = winRate(ranked[index]);
+    const tied = ranked.slice(index).filter((row) => winRate(row) === rate);
+    let ordered = tied;
+    if (tied.length === 2) {
+      const [first, second] = tied;
+      const directWinner = headToHead.get(`${first.teamId}:${second.teamId}`);
+      if (directWinner) ordered = directWinner === first.teamId ? tied : [second, first];
+    } else if (tied.length > 2) {
+      ordered = [...tied].sort((a, b) => {
+        const gamesA = a.gamesWon - a.gamesLost;
+        const gamesB = b.gamesWon - b.gamesLost;
+        if (gamesA !== gamesB) return gamesB - gamesA;
+        const pointsA = a.smallPointsWon - a.smallPointsLost;
+        const pointsB = b.smallPointsWon - b.smallPointsLost;
+        if (pointsA !== pointsB) return pointsB - pointsA;
+        return a.teamName.localeCompare(b.teamName);
+      });
+    }
+    output.push(...ordered);
+    index += tied.length;
+  }
+  return output;
 }

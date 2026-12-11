@@ -12,6 +12,7 @@ export type BracketNodeMatch = {
   team_a_name: string;
   team_b_name: string;
   winner_team: string | null;
+  winner_side: "A" | "B" | null;
   score_a_display: string;
   score_b_display: string;
   sets_detail: string;
@@ -64,6 +65,7 @@ export function buildBracketNodeMatches(
     placeholder_a?: string | null;
     placeholder_b?: string | null;
     winner_team: string | null;
+    winner_side?: "A" | "B" | null;
     score: MatchScoreState;
     bracket_round_index?: number | null;
     bracket_slot_index?: number | null;
@@ -89,8 +91,8 @@ export function buildBracketNodeMatches(
         scoreB = m.score.sets.map((s) => s.b).join("  ");
         setsDetail = `Final: ${formatSetsSummary(m.score)}`;
       } else {
-        scoreA = m.winner_team === m.team_a_name ? "W" : "0";
-        scoreB = m.winner_team === m.team_b_name ? "W" : "0";
+        scoreA = (m.winner_side ?? (m.winner_team === m.team_a_name && m.winner_team !== m.team_b_name ? "A" : null)) === "A" ? "W" : "0";
+        scoreB = (m.winner_side ?? (m.winner_team === m.team_b_name && m.winner_team !== m.team_a_name ? "B" : null)) === "B" ? "W" : "0";
         setsDetail = m.score.winReason === "walkover" ? "Walkover" : "Final";
       }
     } else if (m.status === "live") {
@@ -118,6 +120,7 @@ export function buildBracketNodeMatches(
       team_a_name: m.team_a_name || m.placeholder_a || "BYE",
       team_b_name: m.team_b_name || m.placeholder_b || "BYE",
       winner_team: m.winner_team,
+      winner_side: m.score.winner ?? m.winner_side ?? null,
       score_a_display: scoreA,
       score_b_display: scoreB,
       sets_detail: setsDetail,

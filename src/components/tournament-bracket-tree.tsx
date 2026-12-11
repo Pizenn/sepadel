@@ -8,6 +8,10 @@ import { setLiveDisplayMatchesAction } from "@/app/actions/matches";
 import { createClient } from "@/lib/supabase/client";
 
 const labels: Record<string, string> = {
+  lower_bronze_mens: "Lower Bronze Men's",
+  lower_bronze_womens: "Lower Bronze Women's",
+  mixta_mens: "Mixta Men's",
+  mixta_womens: "Mixta Women's",
   men_open: "Men's Open",
   women_open: "Women's Open",
   mixed_open: "Mixed Open",
@@ -124,8 +128,8 @@ export function TournamentBracketTree({
                         {pairGroups.map((pair, pairIndex) => (
                           <div key={`pair-${round.roundIndex}-${pairIndex}`} className={`maindraw-pair ${hasNext && pair.length === 2 ? "with-connector" : ""}`}>
                             {pair.map((match) => {
-                              const winA = Boolean(match.winner_team && match.winner_team === match.team_a_name);
-                              const winB = Boolean(match.winner_team && match.winner_team === match.team_b_name);
+                              const winA = match.winner_side === "A";
+                              const winB = match.winner_side === "B";
                               const isScheduled = match.status === "scheduled";
                               const hasParticipants = [match.team_a_name, match.team_b_name].every((name) => name && name !== "BYE" && name !== "Menunggu peserta" && !name.startsWith("Winner Match #"));
                               const isDisplaySelected = displayMatchIds.includes(match.id);

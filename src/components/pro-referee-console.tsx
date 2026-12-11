@@ -1,13 +1,27 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { updateMatchScoreAction } from "@/app/actions/matches";
 import { MatchDurationBadge } from "@/components/match-duration-badge";
-import { formatPointDisplay } from "@/lib/padel/scoring";
+import { determinePointsLeader, formatPointDisplay } from "@/lib/padel/scoring";
 import { createClient } from "@/lib/supabase/client";
 import type { ScoringMatchItem } from "@/components/match-scoring-console";
+
+function refereeMatchPriority(match: ScoringMatchItem) {
+  if (match.status === "live" || match.status === "paused") return 0;
+  if (match.status === "scheduled" && match.display_selected) return 1;
+  if (match.status === "scheduled") return 2;
+  return 3;
+}
+
+function preferredRefereeMatch(matches: ScoringMatchItem[]) {
+  return [...matches].sort((a, b) => refereeMatchPriority(a) - refereeMatchPriority(b)
+    || (a.court_order ?? Number.MAX_SAFE_INTEGER) - (b.court_order ?? Number.MAX_SAFE_INTEGER)
+    || Date.parse(a.scheduled_at ?? "9999-12-31") - Date.parse(b.scheduled_at ?? "9999-12-31")
+    || (a.match_number ?? 0) - (b.match_number ?? 0))[0];
+}
 
 function notifyLiveDisplayTabs(tournamentId: string) {
   if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return;
@@ -38,44 +52,93 @@ export function ProRefereeConsole({
   ])].join(",");
   const [selectedId, setSelectedId] = useState<string>(
     (requestedMatchId && matches.some((match) => match.id === requestedMatchId) ? requestedMatchId : null)
-      ?? matches.find((m) => m.status === "live")?.id
-      ?? matches.find((m) => m.status === "scheduled")?.id
-      ?? matches[0]?.id
+      ?? preferredRefereeMatch(matches)?.id
       ?? "",
   );
+  const [manualSelection, setManualSelection] = useState(false);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
+  const matchesRef = useRef(matches);
+
+  useEffect(() => { matchesRef.current = matches; }, [matches]);
 
   useEffect(() => {
     if (!tournamentIdsKey) return;
-    let channel: ReturnType<ReturnType<typeof createClient>["channel"]> | null = null;
     const supabase = createClient();
-    let realtimeConnected = false;
-    const refresh = () => router.refresh();
-    const timer = window.setInterval(() => { if (!realtimeConnected) refresh(); }, 8000);
-    channel = supabase.channel(`referee-scoring:${tournamentIdsKey}`);
+    const channels: ReturnType<typeof supabase.channel>[] = [];
+    const refresh = () => { if (document.visibilityState === "visible") router.refresh(); };
+    const onVisible = () => { if (document.visibilityState === "visible") router.refresh(); };
+    // Tournament broadcasts are the immediate update path. A short poll is a
+    // recovery path for sleeping tabs, demo mode, or dropped Realtime events.
+    const timer = window.setInterval(refresh, 4000);
+    let broadcast: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        broadcast = new BroadcastChannel("sepadel-live-sync");
+        broadcast.onmessage = (event: MessageEvent<{ tournamentId?: string; matchId?: string }>) => {
+          if (!event.data?.tournamentId || tournamentIdsKey.split(",").includes(event.data.tournamentId)) {
+            // Keep the requested id even if this render has not received its new
+            // assignment yet; the refreshed server payload will resolve it below.
+            if (event.data?.matchId) setSelectedId(event.data.matchId);
+            setManualSelection(false);
+            refresh();
+          }
+        };
+      } catch {
+        // Supabase Realtime remains the cross-device fallback.
+      }
+    }
     for (const tournamentId of tournamentIdsKey.split(",")) {
-      channel
+      const channel = supabase.channel(`tournament:${tournamentId}`)
+        .on("broadcast", { event: "changed" }, (message) => {
+          const body = message.payload as { tournament_id?: string } | undefined;
+          if (!body?.tournament_id || body.tournament_id === tournamentId) {
+            setManualSelection(false);
+            refresh();
+          }
+        })
         .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${tournamentId}` }, refresh)
         .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${tournamentId}` }, refresh)
-        .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh);
+        .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+        .on("postgres_changes", { event: "*", schema: "public", table: "event_branding", filter: `tournament_id=eq.${tournamentId}` }, (payload) => {
+          const config = (payload.new as { config?: unknown } | undefined)?.config;
+          const control = config && typeof config === "object" ? (config as Record<string, unknown>).displayControl : null;
+          const ids = control && typeof control === "object" ? (control as Record<string, unknown>).matchIds : null;
+          if (Array.isArray(ids)) {
+            const displayed = preferredRefereeMatch(matchesRef.current.filter((match) => ids.includes(match.id) && match.status === "scheduled"));
+            if (displayed) setSelectedId(displayed.id);
+            setManualSelection(false);
+          }
+          refresh();
+        })
+        .subscribe();
+      channels.push(channel);
     }
-    channel.subscribe((status) => { realtimeConnected = status === "SUBSCRIBED"; });
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(timer);
-      if (channel) void supabase.removeChannel(channel);
+      document.removeEventListener("visibilitychange", onVisible);
+      broadcast?.close();
+      channels.forEach((channel) => { void supabase.removeChannel(channel); });
     };
   }, [router, tournamentIdsKey]);
 
-  const activeMatch = (requestedMatchId ? matches.find((match) => match.id === requestedMatchId) : null)
-    ?? matches.find((m) => m.id === selectedId)
-    ?? matches.find((match) => match.status === "live")
-    ?? matches.find((match) => match.status === "scheduled")
-    ?? matches[0]
+  const selectedMatch = matches.find((match) => match.id === selectedId);
+  const activeDisplayMatch = preferredRefereeMatch(matches.filter((match) => match.display_selected && match.status === "scheduled"));
+  const activeMatch = (manualSelection && selectedMatch && ["scheduled", "live", "paused"].includes(selectedMatch.status)
+    ? selectedMatch
+    : selectedMatch && ["live", "paused"].includes(selectedMatch.status)
+      ? selectedMatch
+      : activeDisplayMatch ?? preferredRefereeMatch(matches.filter((match) => ["scheduled", "live", "paused"].includes(match.status))))
+    ?? selectedMatch
     ?? null;
 
   function sendOp(op: string, extra?: Record<string, string>) {
     if (!activeMatch) return;
+    // Keep every scoring/start operation pinned to the match the referee acted on.
+    // Other queue/display updates must not move the console to the next fixture.
+    setSelectedId(activeMatch.id);
+    setManualSelection(true);
     const fd = new FormData();
     fd.set("tournament_id", activeMatch.tournament_id);
     fd.set("match_id", activeMatch.id);
@@ -115,14 +178,16 @@ export function ProRefereeConsole({
         <div className="pro-umpire-identity">
           <span className="pro-court-tag">{activeMatch.court_label}</span>
           <span className="pro-tourney-tag">
-            {activeMatch.tournament_name ?? "Tournament"} · {activeMatch.round_name ?? "Match"} #{activeMatch.match_number ?? "-"}
+            {activeMatch.tournament_name ?? "Tournament"} · {activeMatch.category ?? activeMatch.round_name ?? "Match"}
+            {activeMatch.group_name ? ` · Grup ${activeMatch.group_name}` : ""} · Match #{activeMatch.match_number ?? "-"}
+            {activeMatch.court_order ? ` · Urutan ${activeMatch.court_order}` : ""}
           </span>
         </div>
 
         <div className="pro-umpire-sync">
           {timing && <MatchDurationBadge timing={timing} className="pro-timer-large" />}
-          <span className={`pro-live-indicator ${activeMatch.status === "live" ? "on" : ""}`}>
-            <i /> {activeMatch.status === "live" ? "LIVE DI VIDEOTRON" : activeMatch.status.toUpperCase()}
+            <span className={`pro-live-indicator ${activeMatch.status === "live" ? "on" : activeMatch.display_selected && activeMatch.status === "scheduled" ? "on" : ""}`}>
+            <i /> {activeMatch.status === "live" ? "LIVE DI VIDEOTRON" : activeMatch.display_selected && activeMatch.status === "scheduled" ? "LIVE · MENUNGGU WASIT MEMULAI" : activeMatch.status.toUpperCase()}
           </span>
           <Link
             href={`/live-display?tournament=${activeMatch.tournament_id}`}
@@ -136,18 +201,23 @@ export function ProRefereeConsole({
 
       {matches.length > 1 && (
         <div className="pro-match-switcher" role="tablist" aria-label="Pertandingan yang ditugaskan">
-          {matches.map((m) => (
+          {[...matches].sort((a, b) => a.court_label.localeCompare(b.court_label, "id")
+            || (a.court_order ?? Number.MAX_SAFE_INTEGER) - (b.court_order ?? Number.MAX_SAFE_INTEGER)
+            || Date.parse(a.scheduled_at ?? "9999-12-31") - Date.parse(b.scheduled_at ?? "9999-12-31")
+            || (a.match_number ?? 0) - (b.match_number ?? 0)).map((m) => (
             <button
               key={m.id}
               type="button"
               role="tab"
               aria-selected={m.id === activeMatch.id}
               className={`pro-switch-pill ${m.id === activeMatch.id ? "active" : ""}`}
-              onClick={() => setSelectedId(m.id)}
+              onClick={() => { setSelectedId(m.id); setManualSelection(true); }}
             >
-              <span className={`match-pill ${m.status}`}>{m.status}</span>
-              <b>{m.court_label} · Match #{m.match_number}</b>
-              <small>{m.team_a_name.split(" (")[0]} vs {m.team_b_name.split(" (")[0]}</small>
+              <span className={`match-pill ${m.display_selected && m.status === "scheduled" ? "upcoming" : m.status}`}>
+                {m.display_selected && m.status === "scheduled" ? "LIVE · MENUNGGU WASIT" : m.status}
+              </span>
+              <b>{m.court_label} · Match #{m.match_number ?? "—"}</b>
+              <small>{m.court_order ? `Urutan court ${m.court_order} · ` : ""}{m.team_a_name.split(" (")[0]} vs {m.team_b_name.split(" (")[0]}{m.scheduled_at ? ` · ${new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta", hourCycle: "h23" }).format(Date.parse(m.scheduled_at))}` : ""}</small>
             </button>
           ))}
         </div>
@@ -166,8 +236,10 @@ export function ProRefereeConsole({
           {activeMatch.status === "scheduled" && !score.winner && (
             <div className="pro-start-banner">
               <div>
-                <b>Pertandingan siap dimulai</b>
-                <p>Tekan tombol di kanan untuk memulai stopwatch pertandingan dan menayangkan skor LIVE ke LED Videotron.</p>
+                <b>{activeMatch.display_selected ? "Pertandingan tampil di videotron · menunggu Anda" : "Pertandingan siap dimulai"}</b>
+                <p>{activeMatch.display_selected
+                  ? "Operator telah menandai pertandingan ini sebagai LIVE / Upcoming Next. Mulai dari sini untuk mengaktifkan skor dan stopwatch."
+                  : "Mulai dari sini untuk mengaktifkan skor dan stopwatch; display akan langsung mengikuti secara realtime."}</p>
               </div>
               <button
                 type="button"
@@ -193,7 +265,7 @@ export function ProRefereeConsole({
 
               <div className="pro-score-readout">
                 <div className="pro-sets-column">
-                  {score.sets.map((s, idx) => (
+                  {score.setsToWin !== 1 && score.sets.map((s, idx) => (
                     <div key={`a-set-${idx}`} className="pro-set-chip">
                       <small>SET {idx + 1}</small>
                       <b>{s.a}</b>
@@ -212,7 +284,7 @@ export function ProRefereeConsole({
                 </div>
               </div>
 
-              {!score.winner && (
+              {!score.winner && activeMatch.status === "live" && (
                 <button
                   type="button"
                   className="pro-point-btn"
@@ -255,7 +327,7 @@ export function ProRefereeConsole({
                 </div>
               </div>
 
-              {!score.winner && (
+              {!score.winner && activeMatch.status === "live" && (
                 <button
                   type="button"
                   className="pro-point-btn"
@@ -275,7 +347,7 @@ export function ProRefereeConsole({
             </div>
           )}
 
-          <div className="pro-umpire-actions">
+          {(activeMatch.status === "live" || activeMatch.status === "paused") && <div className="pro-umpire-actions">
             <button
               type="button"
               className="secondary-button"
@@ -296,7 +368,7 @@ export function ProRefereeConsole({
                   >
                     ⏸ Jeda Timer (Break)
                   </button>
-                ) : activeMatch.status === "live" ? (
+                ) : activeMatch.status === "live" || activeMatch.status === "paused" ? (
                   <button
                     type="button"
                     className="secondary-button active-toggle"
@@ -333,9 +405,18 @@ export function ProRefereeConsole({
                     </button>
                   </div>
                 </details>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={pending || !determinePointsLeader(score)}
+                  title={!determinePointsLeader(score) ? "Skor set, game, dan poin masih imbang." : undefined}
+                  onClick={() => sendOp("finish_by_points")}
+                >
+                  Selesaikan Laga · Poin Terbanyak
+                </button>
               </>
             )}
-          </div>
+          </div>}
         </section>
       ) : (
         <section className="pro-umpire-stage">

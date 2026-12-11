@@ -43,6 +43,12 @@
 .inline-feedback.error{color:#ffaba4}
 .inline-feedback.success{color:var(--lime)}
 .record-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.match-schedule-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;margin-top:8px}
+.match-schedule-controls select,.match-schedule-controls input{min-width:115px;max-width:180px;height:34px;padding:6px 9px;border:1px solid var(--line,#29342d);border-radius:7px;background:var(--surface,#111612);color:inherit;font:inherit;font-size:12px}
+.match-schedule-controls label{display:flex;align-items:center;gap:5px;color:var(--muted,#9da9a0);font-size:11px}
+.match-schedule-controls label input{min-width:64px;width:68px}
+.match-schedule-controls button,.match-display-actions button{white-space:nowrap}
+.match-display-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .record-sub{display:block;font-size:9px;color:#828c84;margin-top:4px}
 .inline-mini-form{display:flex;align-items:center;gap:6px}
 .inline-mini-form select{height:28px;border-radius:5px;border:1px solid #303833;background:#0c100e;color:#e5ece3;font-size:10px;padding:0 6px}
@@ -70,14 +76,34 @@
 .match-schedule-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 @media(max-width:900px){.match-schedule-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.match-schedule-grid .schedule-format-field,.match-schedule-grid .schedule-category-field,.match-schedule-grid .schedule-number-field,.match-schedule-grid .schedule-court-field,.match-schedule-grid .schedule-team-field,.match-schedule-grid .schedule-datetime-field{grid-column:span 1}}
 @media(max-width:520px){.match-schedule-grid{grid-template-columns:1fr}.match-schedule-grid .schedule-format-field,.match-schedule-grid .schedule-category-field,.match-schedule-grid .schedule-number-field,.match-schedule-grid .schedule-court-field,.match-schedule-grid .schedule-team-field,.match-schedule-grid .schedule-datetime-field{grid-column:span 1}}
+.match-list-filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.match-list-filters label{display:grid;gap:5px;min-width:180px}
+.match-list-filters label span{font-size:9px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
+.match-list-filters select{height:36px;min-width:180px;padding:0 10px;border:1px solid #303833;border-radius:6px;background:#0c100e;color:var(--text)}
+.match-list-count{margin:0 0 10px auto;color:var(--muted);font-size:11px}
+.court-schedule-board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:start}
+.court-schedule-lane{min-width:0;padding:10px;border:1px solid var(--line);border-radius:9px;background:#0d120f;display:grid;gap:10px}
+.court-schedule-lane-head{min-height:54px;padding:5px 3px 9px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.court-schedule-lane-head span{font-size:8px;letter-spacing:1px;font-weight:800;color:var(--lime)}
+.court-schedule-lane-head h3{margin:3px 0 0;font-size:15px}
+.court-schedule-lane-head small{font-size:9px;text-align:right;color:var(--muted)}
+.court-schedule-lane-matches{display:grid;gap:10px;min-width:0}
+.court-schedule-lane-matches:empty:after{content:"Belum ada match terjadwal";padding:14px 6px;color:var(--muted);font-size:11px;text-align:center}
+.court-schedule-lane .scoring-card{padding:11px;gap:10px}
+.court-schedule-lane .scoring-card-head{display:grid}
+.court-schedule-lane .record-actions{width:100%}
+.match-display-waiting{display:inline-flex;align-items:center;min-height:38px;padding:0 10px;border:1px solid #4b6737;border-radius:6px;background:#1a281a;color:var(--lime);font-size:10px;font-weight:800;letter-spacing:.3px}
 .scoring-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px}
 .scoring-card{padding:16px;border:1px solid var(--line);border-radius:9px;background:var(--panel);display:grid;gap:14px}
+@media(max-width:1250px){.court-schedule-board{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){.court-schedule-board{grid-template-columns:1fr}.court-schedule-lane-head{min-height:46px}}
 .scoring-card.status-live{border-color:#536f38;box-shadow:0 0 0 1px #c7f36b22}
 .scoring-card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
 .scoring-meta{display:block;font-size:10px;color:#98a29a;margin-bottom:6px}
 .scoring-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .match-pill{padding:3px 7px;border-radius:4px;font-size:8px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;background:#1f2622;color:#aab5ac}
 .match-pill.live{background:#2a3a1e;color:var(--lime)}
+.match-pill.upcoming{background:#26351d;color:var(--lime)}
 .match-pill.completed{background:#1d2830;color:#8cc8e0}
 .match-rule-pill{padding:3px 7px;border-radius:4px;font-size:8px;font-weight:700;background:#171c19;border:1px solid #2b342d;color:#b2bcb3}
 .court-mini-select{height:30px;border-radius:5px;border:1px solid #303833;background:#0c100e;color:#e5ece3;font-size:10px;padding:0 8px}
@@ -215,6 +241,8 @@
 .pro-umpire-empty p{max-width:440px;color:#8f9991;font-size:11px;line-height:1.6;margin:0}
 .pro-supabase-note{font-size:12px;color:#b8c3b8;margin:0}
 @media(max-width:780px){.pro-court-duel{grid-template-columns:1fr}.demo-referee-grid{grid-template-columns:1fr}.tournament-card-row{flex-direction:column}}
+
+.group-standings-section{margin:18px 0 22px;padding:20px;border:1px solid #26342d;border-radius:12px;background:#101512}.group-standings-section>h3{margin:0 0 6px;color:#f1f5ed}.group-standings-section>p{margin:0 0 16px;color:#91a299;font-size:13px}.group-standings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}.group-standings-card{overflow:auto;border:1px solid #2b3930;border-radius:9px;background:#0c110e}.group-standings-card header{padding:12px 14px;color:var(--lime);border-bottom:1px solid #26342d}.group-standings-card table{width:100%;border-collapse:collapse;font-size:12px}.group-standings-card th,.group-standings-card td{padding:9px 10px;text-align:left;border-bottom:1px solid #202a24;white-space:nowrap}.group-standings-card th{color:#8f9e94;font-size:10px;text-transform:uppercase;letter-spacing:.04em}.group-standings-card td{color:#dce5dc}.group-standings-card tbody tr:last-child td{border-bottom:0}
 
 /* Referee Court Picker & Player Name Setup */
 .pro-court-picker-panel{padding:16px;border:1px solid #2b352c;border-radius:10px;background:#111613;display:grid;gap:12px}
@@ -441,6 +469,74 @@ body{font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
 .seed-slot-field b{font-size:12px;color:#f1f4ef}
 .seed-slot-field input{height:38px;border:1px solid #303833;border-radius:6px;background:#0c100e;color:#f1f4ef;padding:0 10px;font-size:12.5px}
 .replace-check{display:flex;align-items:center;gap:8px;font-size:12px;color:#b9c4ba;cursor:pointer}
+
+/* Court order board follows the PDF's one-column-per-court order of play. */
+.court-schedule-board{gap:14px}
+.court-schedule-lane{padding:12px;background:linear-gradient(180deg,#101612,#0d120f)}
+.court-schedule-lane-head{min-height:50px;padding:4px 2px 10px}
+.court-schedule-lane-head span.court-match-count{font-size:9px;letter-spacing:0;text-transform:none;font-weight:700;color:#c4d1c5;background:#18221a;border:1px solid #2b3b2e;border-radius:20px;padding:5px 9px;white-space:nowrap}
+.court-schedule-lane .scoring-card{padding:13px;gap:12px;background:#111713}
+.court-schedule-lane .scoring-card-head{order:0}
+.court-schedule-lane .scoreboard-table{order:1}
+.court-schedule-lane .match-schedule-controls-card{order:2}
+.court-schedule-lane .match-display-actions{order:3}
+.match-card-heading{display:block;min-width:0}
+.match-card-heading-main{min-width:0}
+.match-card-kicker{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.match-number-chip,.match-tournament-name{font-size:9px;font-weight:750;color:#c7d4c7;background:#1a241d;border:1px solid #2c3a2f;border-radius:5px;padding:5px 7px}
+.match-tournament-name{font-weight:600;color:#89968b;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.match-card-kicker .match-pill{margin-left:auto}
+.match-card-title{margin:10px 0 6px;font-size:12px;line-height:1.45;font-weight:800;color:#eff4ed;overflow-wrap:anywhere}
+.match-card-title span{color:var(--lime);font-weight:700}
+.match-card-context{display:flex;flex-wrap:wrap;gap:5px 9px;color:#a1ada2;font-size:9px;line-height:1.5}
+.match-card-context>span+span:before{content:"·";margin-right:9px;color:#59665b}
+.match-card-context .is-unassigned{color:#e2b978}
+.match-schedule-controls-card{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));align-items:end;gap:9px 8px;margin:0;padding:11px;border:1px solid #2a352d;border-radius:8px;background:#0c110e}
+.match-schedule-field{display:grid;gap:5px;min-width:0;color:#a5b1a6;font-size:9px;font-weight:750}
+.match-schedule-field>span{text-transform:uppercase;letter-spacing:.55px}
+.match-schedule-controls-card select,.match-schedule-controls-card input{width:100%;min-width:0;max-width:none;height:35px;padding:0 8px;font-size:10px}
+.match-schedule-field:not(.order-field):not(.time-field){grid-column:span 3}
+.match-schedule-field.order-field{grid-column:span 2}
+.match-schedule-field.order-field input{font-variant-numeric:tabular-nums}
+.match-schedule-field.time-field{grid-column:span 4}
+.match-schedule-controls-card .schedule-save-button{grid-column:1/-1;justify-self:end;width:auto;min-width:142px;height:33px;padding:0 14px;border:1px solid #40564a;background:#1a2821;color:#d6e8d9;font-size:10px;font-weight:750;transition:background .15s,border-color .15s,color .15s}
+.match-schedule-controls-card .schedule-save-button:hover:not(:disabled){border-color:#63836c;background:#22342a;color:#fff}
+.match-schedule-controls-card .schedule-save-button:disabled{opacity:.65}
+.match-card-actions:empty{display:none}
+.match-display-actions{display:grid;gap:8px;margin-top:0;padding-top:11px;border-top:1px solid #28312a}
+.match-display-actions form,.display-match-button{width:100%}
+.match-display-actions .display-match-button{height:43px;display:flex;align-items:center;justify-content:center;gap:7px;border-radius:7px;font-size:11px;font-weight:850;letter-spacing:.1px;box-shadow:0 5px 14px #0002;transition:filter .15s,transform .15s}
+.match-display-actions .display-match-button:hover:not(:disabled){filter:brightness(1.07);transform:translateY(-1px)}
+.match-display-actions .display-match-button.is-selected{border-color:#55733d;background:#1b281b;color:var(--lime);box-shadow:none}
+.match-display-waiting{justify-content:center;min-height:28px;font-size:8px;letter-spacing:.7px}
+@media(max-width:700px){.court-schedule-lane{padding:10px}.court-schedule-lane .scoring-card{padding:11px}.match-schedule-controls-card{gap:8px}.match-schedule-controls-card .schedule-save-button{width:100%}}
+.completed-match-archive{display:grid;gap:12px;margin-top:24px;padding-top:20px;border-top:1px solid #29342d}
+.completed-match-archive-head h3{margin:5px 0 3px;font-size:17px}
+.completed-match-archive-head p{margin:0;color:#93a096;font-size:11px}
+.completed-match-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;align-items:start}
+.completed-match-card{display:grid;gap:10px;padding:14px;border:1px solid #2c3930;border-radius:9px;background:linear-gradient(145deg,#151c17,#101512)}
+.completed-match-card>header{display:flex;align-items:flex-start;justify-content:space-between;gap:9px;padding-bottom:9px;border-bottom:1px solid #29342d}
+.completed-match-kicker{color:#a1aea3;font-size:10px;font-weight:700}
+.completed-match-card h4{margin:5px 0 0;font-size:12px;color:#eaf1e8}
+.completed-match-badge{flex:0 0 auto;padding:5px 7px;border-radius:5px;background:#1d3023;color:#b8ed7a;font-size:8px;font-weight:850;letter-spacing:.45px}
+.completed-result-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 10px;border:1px solid #29342d;border-radius:6px;background:#0e130f;color:#c5d0c6;font-size:11px}
+.completed-result-row b{color:#e6ece4;font-variant-numeric:tabular-nums;text-align:right}
+.completed-result-row .is-match-winner{color:var(--lime);font-weight:850}
+.completed-match-winner{margin:0;padding:9px 10px;border-radius:6px;background:#1b281c;color:#bbc9bb;font-size:11px}
+.completed-match-winner strong{color:var(--lime)}
+.completed-history-empty{margin:0;color:#829085;font-size:10px}
+.completed-score-history{border-top:1px solid #29342d;padding-top:9px}
+.completed-score-history summary{cursor:pointer;color:#b8c7b8;font-size:10px;font-weight:750}
+.completed-score-history[open] .point-history{margin-top:10px}
+
+.oop-import-card{display:grid;gap:14px;margin:0 0 16px;padding:18px;border:1px solid var(--line);border-radius:9px;background:#121714}
+.oop-import-heading h3{font-size:15px;margin:5px 0}.oop-import-heading p,.oop-import-footnote{font-size:11px;line-height:1.5;color:#9aa79c;margin:4px 0 0}
+.oop-import-form{display:grid;gap:11px}.oop-file-field{display:grid;gap:6px;font-size:11px;color:#aab5ab;font-weight:700}.oop-file-field input{min-width:0;width:100%;padding:9px;border:1px dashed #39453c;border-radius:6px;background:#0c100e;color:#dfe7dd}
+.oop-file-name{font-size:11px;color:#b8c5b8;margin:0}.oop-import-preview{display:grid;gap:8px}.oop-import-summary{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.oop-import-summary b,.oop-import-summary span{font-size:11px;padding:7px 9px;border-radius:5px;background:#0c100e;border:1px solid #28312a;color:#c7d4c6}.oop-import-summary b{color:var(--lime)}
+.oop-generator-card{display:grid;gap:12px;margin:0 0 16px;padding:16px;border:1px solid #3a4931;border-radius:9px;background:linear-gradient(135deg,#151c15,#111714 70%)}
+.oop-generator-heading h3{font-size:15px;margin:5px 0}.oop-generator-heading p,.oop-generator-footnote{font-size:11px;line-height:1.5;color:#9aa79c;margin:4px 0 0}
+.oop-generator-form{display:grid;gap:10px}.oop-generator-preview{display:grid;gap:7px}.oop-generator-stats{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.oop-generator-stats>b,.oop-generator-stats>span{padding:7px 9px;border-radius:5px;border:1px solid #2c382d;background:#0c100e;font-size:11px;color:#c6d2c3}.oop-generator-stats>b{color:var(--lime)}
+.oop-generator-categories{margin:0;color:#9eaa9e;font-size:10px;line-height:1.6}.oop-generate-button{width:max-content;max-width:100%;min-width:230px}.oop-generator-footnote{margin-top:0}
 
 @media(max-width:1180px){.vt-broadcast-grid{grid-template-columns:1fr}.vt-courts-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.vt-sidebar-col{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:720px){.vt-courts-cards{grid-template-columns:1fr}.vt-sidebar-col{grid-template-columns:1fr}.vt-header{padding:14px 16px}.vt-clock{font-size:22px}}

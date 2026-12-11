@@ -6,13 +6,13 @@ import {
   assignCourtRefereeAction,
   assignRefereeToTournamentAction,
   createCourtAction,
-  createPlayerAction,
   createRefereeAccountAction,
   createTeamAction,
   updateTournamentStatusAction,
   type ActionFeedback,
 } from "@/app/actions/tournaments";
 import { createMatchAction } from "@/app/actions/matches";
+import { TOURNAMENT_CATEGORIES, groupNames } from "@/lib/padel/categories";
 
 const initialFeedback: ActionFeedback = {};
 
@@ -102,55 +102,10 @@ export function TournamentStatusForm({
   );
 }
 
-export function AddPlayerForm({ tournamentId }: { tournamentId: string }) {
-  const [state, formAction, pending] = useActionState(createPlayerAction, initialFeedback);
-  const formRef = useRef<HTMLFormElement>(null);
-  useRefreshOnSave(state.savedAt);
-
-  useEffect(() => {
-    if (state.success) formRef.current?.reset();
-  }, [state.success, state.savedAt]);
-
-  return (
-    <form ref={formRef} action={formAction} className="inline-crud-form">
-      <input type="hidden" name="tournament_id" value={tournamentId} />
-      <select name="category" defaultValue="mixed_open" required disabled={pending} aria-label="Kategori pemain">
-        <option value="men_open">{"Men's Open"}</option>
-        <option value="women_open">{"Women's Open"}</option>
-        <option value="mixed_open">Mixed Open</option>
-        <option value="men_35_plus">{"Men's 35+"}</option>
-        <option value="women_35_plus">{"Women's 35+"}</option>
-        <option value="mixed_35_plus">Mixed 35+</option>
-      </select>
-      <input
-        name="full_name"
-        type="text"
-        placeholder="Nama lengkap pemain (mis. Rafi Pratama)"
-        maxLength={100}
-        required
-        disabled={pending}
-      />
-      <button type="submit" className="primary-button" disabled={pending}>
-        {pending ? "Menyimpan…" : "＋ Tambah pemain"}
-      </button>
-      {state.error && <p className="inline-feedback error">{state.error}</p>}
-      {state.success && <p className="inline-feedback success">{state.success}</p>}
-    </form>
-  );
-}
-
-export function AddTeamForm({
-  tournamentId,
-  players,
-}: {
-  tournamentId: string;
-  players: { id: string; full_name: string; category: string | null }[];
-}) {
+export function AddTeamForm({ tournamentId }: { tournamentId: string }) {
   const [state, formAction, pending] = useActionState(createTeamAction, initialFeedback);
-  const [category, setCategory] = useState("mixed_open");
-  const [participantFormat, setParticipantFormat] = useState<"solo" | "team">("team");
-  const [playerAId, setPlayerAId] = useState("");
-  const [playerBId, setPlayerBId] = useState("");
+  const [category, setCategory] = useState<string>(TOURNAMENT_CATEGORIES[0].id);
+  const [groupName, setGroupName] = useState("A");
   const formRef = useRef<HTMLFormElement>(null);
   useRefreshOnSave(state.savedAt);
 
@@ -158,15 +113,13 @@ export function AddTeamForm({
     if (state.success) {
       formRef.current?.reset();
       startTransition(() => {
-        setCategory("men_open");
-        setParticipantFormat("team");
-        setPlayerAId("");
-        setPlayerBId("");
+        setCategory(TOURNAMENT_CATEGORIES[0].id);
+        setGroupName("A");
       });
     }
   }, [state.success, state.savedAt]);
 
-  const categoryPlayers = players.filter((player) => player.category === category);
+  const preset = TOURNAMENT_CATEGORIES.find((item) => item.id === category) ?? TOURNAMENT_CATEGORIES[0];
 
   return (
     <form ref={formRef} action={formAction} className="inline-crud-form">
@@ -174,50 +127,24 @@ export function AddTeamForm({
       <input
         name="team_name"
         type="text"
-        placeholder={`Nama ${participantFormat === "solo" ? "pemain" : "pasangan"} (opsional, otomatis dari pemain)`}
+        placeholder="Nama tim/pasangan (opsional, otomatis dari nama pemain)"
         maxLength={120}
         disabled={pending}
       />
-      <select name="participant_format" value={participantFormat} onChange={(event) => {
-        const nextFormat = event.target.value as "solo" | "team";
-        setParticipantFormat(nextFormat);
-        setPlayerAId("");
-        setPlayerBId("");
-      }} required disabled={pending} aria-label="Format peserta">
-        <option value="team">Team / pasangan · 2 pemain</option>
-        <option value="solo">Solo · 1 pemain</option>
-      </select>
       <select name="category" value={category} onChange={(event) => {
         setCategory(event.target.value);
-        setPlayerAId("");
-        setPlayerBId("");
+        setGroupName("A");
       }} required disabled={pending} aria-label="Kategori tim">
-        <option value="men_open">{"Men's Open"}</option>
-        <option value="women_open">{"Women's Open"}</option>
-        <option value="mixed_open">Mixed Open</option>
-        <option value="men_35_plus">{"Men's 35+"}</option>
-        <option value="women_35_plus">{"Women's 35+"}</option>
-        <option value="mixed_35_plus">Mixed 35+</option>
+        {TOURNAMENT_CATEGORIES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
       </select>
-      <select name="player_a_id" value={playerAId} onChange={(event) => {
-        setPlayerAId(event.target.value);
-        if (event.target.value === playerBId) setPlayerBId("");
-      }} required disabled={pending || categoryPlayers.length === 0} aria-label={participantFormat === "solo" ? "Pemain solo" : "Pemain pertama pasangan"}>
-        <option value="">{participantFormat === "solo" ? "Pilih pemain" : "Pilih pemain pertama"}</option>
-        {categoryPlayers.filter((player) => player.id !== playerBId).map((player) => (
-          <option key={player.id} value={player.id}>{player.full_name}</option>
-        ))}
-      </select>
-      <select name="player_b_id" value={playerBId} onChange={(event) => setPlayerBId(event.target.value)} required={participantFormat === "team"} disabled={pending || participantFormat === "solo" || categoryPlayers.length < 2} aria-label="Pemain kedua pasangan">
-        <option value="">Pilih pemain kedua</option>
-        {categoryPlayers.filter((player) => player.id !== playerAId).map((player) => (
-          <option key={player.id} value={player.id}>{player.full_name}</option>
-        ))}
+      <input name="player_a_name" type="text" placeholder="Nama pemain 1" maxLength={100} required disabled={pending} />
+      <input name="player_b_name" type="text" placeholder="Nama pemain 2" maxLength={100} required disabled={pending} />
+      <select name="group_name" value={groupName} onChange={(event) => setGroupName(event.target.value)} required disabled={pending} aria-label="Grup tim">
+        {groupNames(preset.groups).map((group) => <option key={group} value={group}>Grup {group}</option>)}
       </select>
       <button type="submit" className="primary-button" disabled={pending}>
-        {pending ? "Menyimpan…" : `＋ Tambah ${participantFormat === "solo" ? "pemain solo" : "pasangan"}`}
+        {pending ? "Menyimpan…" : "＋ Tambah tim"}
       </button>
-      {categoryPlayers.length === 0 && <p className="inline-feedback">Belum ada pemain pada kategori ini. Tambahkan pemain di tab Players dahulu.</p>}
       {state.error && <p className="inline-feedback error">{state.error}</p>}
       {state.success && <p className="inline-feedback success">{state.success}</p>}
     </form>
@@ -347,12 +274,13 @@ export function ScheduleMatchForm({
   const categoryLabel = (category: string | null) => {
     if (!category) return "Tanpa kategori";
     const labels: Record<string, string> = {
+      lower_bronze_mens: "Lower Bronze Men's",
+      lower_bronze_womens: "Lower Bronze Women's",
+      mixta_mens: "Mixta Men's · Silver x Bronze Men's",
+      mixta_womens: "Mixta Women's · Silver x Bronze Women's",
       men_open: "Men's Open",
       women_open: "Women's Open",
       mixed_open: "Mixed Open",
-      men_35_plus: "Men's 35+",
-      women_35_plus: "Women's 35+",
-      mixed_35_plus: "Mixed 35+",
     };
     return labels[category] ?? category;
   };

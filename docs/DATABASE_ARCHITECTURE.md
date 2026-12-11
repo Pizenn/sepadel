@@ -2,6 +2,8 @@
 
 Schema dev saat ini dikelola oleh migration di `supabase/migrations/`. Migration core membangun tabel, relasi, fungsi otorisasi, dan RLS; migration live operations menambahkan session lock, layout videotron, serta pembaruan realtime; migration audit mencatat perubahan tournament, roster, match, dan layout. `supabase/seed.sql` mengaktifkan profil Super Admin yang sudah terhubung ke Supabase Auth tanpa mengubah password.
 
+Migration tambahan `20261211130000_category_rules_group_stages_display_media.sql` menambahkan `matches.category`, `matches.stage`, `matches.group_name`, serta `teams.group_name`; membuat index klasemen; dan mengizinkan MP4 sampai 100 MB pada bucket branding yang sudah ada. Tabel matches sudah masuk publication Realtime pada migrasi live operations. Terapkan migrasi ini pada database dev sebelum deploy kode yang memakai kolom-kolom tersebut.
+
 ## Integrasi
 
 `src/lib/supabase/client.ts` membuat browser client; `server.ts` membuat server client dengan cookie. Keduanya memakai `NEXT_PUBLIC_SUPABASE_URL` dan `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. Aplikasi menggunakan sesi pengguna, bukan service role client.

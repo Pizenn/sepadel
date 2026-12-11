@@ -19,6 +19,7 @@ export type LiveCourtCardData = {
   teamA: string;
   teamB: string;
   sets: { a: number; b: number }[];
+  setsToWin: 1 | 2;
   currentGames: { a: number; b: number } | null;
   pointsA: string;
   pointsB: string;
@@ -123,6 +124,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
           teamA: "Menunggu Pertandingan",
           teamB: "—",
           sets: [],
+          setsToWin: 2,
           currentGames: null,
           pointsA: "-",
           pointsB: "-",
@@ -146,6 +148,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
         teamA: liveMatch.team_a_name,
         teamB: liveMatch.team_b_name,
         sets: liveMatch.score.sets.map((s) => ({ a: s.a, b: s.b })),
+        setsToWin: liveMatch.score.setsToWin,
         currentGames: liveMatch.score.winner ? null : liveMatch.score.currentSetGames,
         pointsA: pts.a,
         pointsB: pts.b,
@@ -187,7 +190,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
           .order("court_number", { ascending: true }),
         supabase
           .from("matches")
-          .select("id, round_name, match_number, status, court_id, referee_id_at_start, referee_name_at_start, scheduled_at, winner_team, score_state, started_at, finished_at, timer_accumulated_ms, timer_paused_at, bracket_round_index, bracket_slot_index, bracket_category, next_match_id, next_match_side, placeholder_a, placeholder_b, team_a:teams!matches_team_a_fkey(id, team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(id, team_name, category, player_a_id, player_b_id)")
+          .select("id, round_name, match_number, status, court_id, assigned_referee_id, court_order, referee_id_at_start, referee_name_at_start, scheduled_at, winner_team, score_state, started_at, finished_at, timer_accumulated_ms, timer_paused_at, bracket_round_index, bracket_slot_index, bracket_category, next_match_id, next_match_side, placeholder_a, placeholder_b, team_a:teams!matches_team_a_fkey(id, team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(id, team_name, category, player_a_id, player_b_id)")
           .eq("tournament_id", selectedTournamentId),
         supabase
           .from("event_branding")
@@ -212,6 +215,8 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
         match_number: number | null;
         status: string;
         court_id: string | null;
+        assigned_referee_id: string | null;
+        court_order: number;
         referee_id_at_start: string | null;
         referee_name_at_start: string | null;
         scheduled_at: string | null;
@@ -233,6 +238,13 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
       };
       const dbMatches = (mData ?? []) as DbMatch[];
       const relatedTeam = (team: DbTeam[] | DbTeam | null) => Array.isArray(team) ? team[0] ?? null : team;
+      const courtRows = (cData ?? []) as { id: string; court_number: number; court_name: string | null; assigned_referee: string | null; is_active: boolean }[];
+      const refereeIds = [...new Set([
+        ...courtRows.map((court) => court.assigned_referee),
+        ...dbMatches.map((match) => match.assigned_referee_id),
+      ].filter((id): id is string => Boolean(id)))];
+      const refereeResult = refereeIds.length ? await supabase.from("profiles").select("id, full_name").in("id", refereeIds) : { data: [], error: null };
+      const refereesById = new Map((refereeResult.data ?? []).map((referee) => [String(referee.id), String(referee.full_name ?? "Wasit")]));
       const bracketInput = dbMatches.map((match) => {
         const teamA = relatedTeam(match.team_a);
         const teamB = relatedTeam(match.team_b);
@@ -243,13 +255,11 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
           winner_team: match.winner_team ?? (match.score_state?.winner === "A" ? teamA?.team_name : match.score_state?.winner === "B" ? teamB?.team_name : null) ?? null,
           category: match.bracket_category ?? teamA?.category ?? teamB?.category ?? null,
           scheduled_at: match.scheduled_at,
+          referee_label: (match.referee_name_at_start && match.status !== "scheduled" ? match.referee_name_at_start : null)
+            ?? (match.assigned_referee_id ? refereesById.get(match.assigned_referee_id) ?? null : null),
           score: match.score_state ?? createInitialScoreState(),
         };
       });
-      const courtRows = (cData ?? []) as { id: string; court_number: number; court_name: string | null; assigned_referee: string | null; is_active: boolean }[];
-      const refereeIds = [...new Set(courtRows.map((court) => court.assigned_referee).filter((id): id is string => Boolean(id)))];
-      const refereeResult = refereeIds.length ? await supabase.from("profiles").select("id, full_name").in("id", refereeIds) : { data: [], error: null };
-      const refereesById = new Map((refereeResult.data ?? []).map((referee) => [String(referee.id), String(referee.full_name ?? "Wasit")]));
       const courtLabels = new Map(courtRows.map((court) => [court.id, court.court_name ?? `Court ${court.court_number}`]));
       const refereesByCourt = new Map(courtRows.flatMap((court) => {
         const referee = court.assigned_referee ? refereesById.get(court.assigned_referee) : null;
@@ -262,7 +272,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
           const courtMatches = dbMatches.filter((match) => match.court_id === court.id && match.status !== "cancelled");
           const selectedMatch = courtMatches
             .filter((item) => item.status === "scheduled" && displayMatchIds.includes(item.id))
-            .sort((a, b) => Number(a.status !== "scheduled") - Number(b.status !== "scheduled") || Date.parse(a.scheduled_at ?? "9999-12-31") - Date.parse(b.scheduled_at ?? "9999-12-31"))[0];
+            .sort((a, b) => a.court_order - b.court_order || Date.parse(a.scheduled_at ?? "9999-12-31") - Date.parse(b.scheduled_at ?? "9999-12-31"))[0];
           const match = courtMatches.find((item) => item.status === "live" || item.status === "paused")
             ?? selectedMatch
             ?? courtMatches.filter((item) => item.status === "completed").sort((a, b) => Date.parse(b.finished_at ?? "") - Date.parse(a.finished_at ?? ""))[0]
@@ -291,6 +301,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
             teamA: teamA?.team_name ?? match?.placeholder_a ?? (match ? "Menunggu peserta" : "Menunggu Pertandingan"),
             teamB: teamB?.team_name ?? match?.placeholder_b ?? (match ? "Menunggu peserta" : "—"),
             sets: score.sets.map((set) => ({ a: set.a, b: set.b })),
+            setsToWin: score.setsToWin,
             currentGames: isFinished ? null : score.currentSetGames,
             pointsA: isFinished ? "-" : point.a,
             pointsB: isFinished ? "-" : point.b,

@@ -39,6 +39,55 @@ export function upgradeBroadcastLayout(
 ): Array<Record<string, unknown>> {
   if (input.some((layer) => layer.id === "partner-panel")) {
     const elements = input.map((layer) => ({ ...layer }));
+    const gapX = 0.018;
+    const gapY = 0.02;
+    const oldTop = 0.19;
+    const oldHeight = 0.68;
+    const oldWidth = 0.705;
+    const left = 0.035;
+    const oldCourtBoxes = layout === "row"
+      ? Array.from({ length: 4 }, (_, i) => ({ x: left + i * ((oldWidth + gapX) / 4), y: oldTop, width: (oldWidth - gapX * 3) / 4, height: oldHeight }))
+      : layout === "column"
+        ? Array.from({ length: 4 }, (_, i) => ({ x: left, y: oldTop + i * ((oldHeight + gapY) / 4), width: oldWidth, height: (oldHeight - gapY * 3) / 4 }))
+        : Array.from({ length: 4 }, (_, i) => ({ x: left + (i % 2) * ((oldWidth + gapX) / 2), y: oldTop + Math.floor(i / 2) * ((oldHeight + gapY) / 2), width: (oldWidth - gapX) / 2, height: (oldHeight - gapY) / 2 }));
+    const isUntouchedLegacyTemplate = oldCourtBoxes.every((box, index) => {
+      const layer = elements.find((item) => item.id === `court-${index + 1}`);
+      return layer && Math.abs(Number(layer.x) - box.x) < 0.001 && Math.abs(Number(layer.y) - box.y) < 0.001
+        && Math.abs(Number(layer.width) - box.width) < 0.001 && Math.abs(Number(layer.height) - box.height) < 0.001;
+    });
+    if (isUntouchedLegacyTemplate) {
+      const contentTop = 0.18;
+      const contentHeight = 0.70;
+      const contentWidth = 0.715;
+      const newCourtBoxes = layout === "row"
+        ? Array.from({ length: 4 }, (_, i) => ({ x: left + i * ((contentWidth + gapX) / 4), y: contentTop, width: (contentWidth - gapX * 3) / 4, height: contentHeight }))
+        : layout === "column"
+          ? Array.from({ length: 4 }, (_, i) => ({ x: left, y: contentTop + i * ((contentHeight + gapY) / 4), width: contentWidth, height: (contentHeight - gapY * 3) / 4 }))
+          : Array.from({ length: 4 }, (_, i) => ({ x: left + (i % 2) * ((contentWidth + gapX) / 2), y: contentTop + Math.floor(i / 2) * ((contentHeight + gapY) / 2), width: (contentWidth - gapX) / 2, height: (contentHeight - gapY) / 2 }));
+      newCourtBoxes.forEach((box, index) => {
+        const number = index + 1;
+        const patchLayer = (id: string, patch: Record<string, unknown>) => {
+          const layer = elements.find((item) => item.id === id);
+          if (layer) Object.assign(layer, patch);
+        };
+        patchLayer(`court-${number}`, box);
+        patchLayer(`court-name-${number}`, { x: box.x + box.width * 0.06, y: box.y + box.height * 0.09, width: box.width * 0.54, height: box.height * 0.18 });
+        patchLayer(`match-timer-${number}`, { x: box.x + box.width * 0.64, y: box.y + box.height * 0.09, width: box.width * 0.30, height: box.height * 0.18 });
+        patchLayer(`players-${number}`, { x: box.x + box.width * 0.06, y: box.y + box.height * 0.32, width: box.width * 0.44, height: box.height * 0.46 });
+        patchLayer(`scoreboard-${number}`, { x: box.x + box.width * 0.52, y: box.y + box.height * 0.28, width: box.width * 0.43, height: box.height * 0.54 });
+        patchLayer(`support-${number}`, { x: box.x + box.width * 0.06, y: box.y + box.height * 0.83, width: box.width * 0.88, height: box.height * 0.09 });
+      });
+      const partner = elements.find((item) => item.id === "partner-panel");
+      if (partner) Object.assign(partner, { x: 0.775, y: 0.18, width: 0.19, height: 0.70 });
+      const title = elements.find((item) => item.id === "partner-title");
+      if (title) Object.assign(title, { x: 0.792, y: 0.205, width: 0.155, height: 0.055 });
+      const placeholder = elements.find((item) => item.id === "sponsor-placeholder");
+      if (placeholder) Object.assign(placeholder, { x: 0.792, y: 0.29, width: 0.155, height: 0.50 });
+      sponsorIds.forEach((id, index) => {
+        const layer = elements.find((item) => item.id === `sponsor-${id}`);
+        if (layer) Object.assign(layer, { x: 0.792, y: 0.29 + index * (Math.min(0.15, 0.42 / Math.max(1, sponsorIds.length)) + 0.025), width: 0.155 });
+      });
+    }
     for (let number = 1; number <= 4; number++) {
       const id = `match-timer-${number}`;
       const court = elements.find((layer) => layer.id === `court-${number}`);

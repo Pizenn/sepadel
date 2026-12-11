@@ -44,6 +44,7 @@ export type DemoTeam = {
   tournament_id: string;
   team_name: string;
   category: string | null;
+  group_name?: string | null;
   player_a_id?: string | null;
   player_b_id?: string | null;
 };
@@ -70,8 +71,14 @@ export type DemoMatch = {
   round_name: string | null;
   match_number: number | null;
   category?: string | null;
+  group_name?: string | null;
+  stage?: string | null;
+  external_match_id?: string | null;
+  schedule_note?: string | null;
   status: string;
   court_id: string | null;
+  assigned_referee_id?: string | null;
+  court_order?: number;
   referee_id_at_start?: string | null;
   referee_name_at_start?: string | null;
   scheduled_at?: string | null;

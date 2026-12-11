@@ -22,27 +22,24 @@ async function TournamentDetailContent({ params }: { params: Promise<{ id: strin
   const { profile, tournament, isDemo, supabase } = await getTournamentAccess(id);
   const isSuperAdmin = profile.role === "super_admin";
 
-  let counts = { players: 0, teams: 0, courts: 0, matches: 0 };
+  let counts = { teams: 0, courts: 0, matches: 0 };
   let recentLogs: { id: string; actor_role: string; action: string; detail: string; created_at: string }[] = [];
 
   if (isDemo) {
     const store = getDemoStore();
     counts = {
-      players: store.players.filter((p) => p.tournament_id === id).length,
       teams: store.teams.filter((t) => t.tournament_id === id).length,
       courts: store.courts.filter((c) => c.tournament_id === id).length,
       matches: store.matches.filter((m) => m.tournament_id === id).length,
     };
     recentLogs = store.auditLogs.filter((l) => l.tournament_id === id).slice(0, 5);
   } else if (supabase) {
-    const [p, t, c, m] = await Promise.all([
-      supabase.from("players").select("id", { count: "exact", head: true }).eq("tournament_id", id),
+    const [t, c, m] = await Promise.all([
       supabase.from("teams").select("id", { count: "exact", head: true }).eq("tournament_id", id),
       supabase.from("courts").select("id", { count: "exact", head: true }).eq("tournament_id", id),
       supabase.from("matches").select("id", { count: "exact", head: true }).eq("tournament_id", id),
     ]);
     counts = {
-      players: p.count ?? 0,
       teams: t.count ?? 0,
       courts: c.count ?? 0,
       matches: m.count ?? 0,
@@ -98,10 +95,6 @@ async function TournamentDetailContent({ params }: { params: Promise<{ id: strin
       </div>
 
       <div className="overview-stats-grid">
-        <Link href={`/tournaments/${tournament.id}/players`} className="stat-mini-card">
-          <span>PLAYERS</span>
-          <b>{counts.players}</b>
-        </Link>
         <Link href={`/tournaments/${tournament.id}/teams`} className="stat-mini-card">
           <span>TEAMS</span>
           <b>{counts.teams}</b>
@@ -117,7 +110,6 @@ async function TournamentDetailContent({ params }: { params: Promise<{ id: strin
       </div>
 
       <div className="detail-subsections">
-        <Link href={`/tournaments/${tournament.id}/players`}>Manage players <span>→</span></Link>
         <Link href={`/tournaments/${tournament.id}/teams`}>Manage teams <span>→</span></Link>
         <Link href={`/tournaments/${tournament.id}/matches`}>Matches & scoring <span>→</span></Link>
         <Link href={`/tournaments/${tournament.id}/courts`}>Manage courts <span>→</span></Link>

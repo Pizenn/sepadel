@@ -1,4 +1,4 @@
-﻿"use server";
+"use server";
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -6,6 +6,9 @@ import { requireActiveSession } from "@/lib/auth/authorization";
 import { isTournamentId } from "@/lib/auth/tournaments";
 import { createClient } from "@/lib/supabase/server";
 import { addDemoAuditLog, getDemoStore } from "@/lib/demo/store";
+import { getCategoryScoringRules, TOURNAMENT_CATEGORIES, groupNames } from "@/lib/padel/categories";
+import { createInitialScoreState } from "@/lib/padel/scoring";
+import { prepareOopCsv, validateOopSchedule } from "@/lib/oop/csv";
 
 export type CreateTournamentState = {
   error?: string;
@@ -19,6 +22,250 @@ export type ActionFeedback = {
   savedAt?: number;
 };
 
+export async function importOopScheduleAction(_previousState: ActionFeedback, formData: FormData): Promise<ActionFeedback> {
+  const tournamentId = String(formData.get("tournament_id") ?? "");
+  const csvText = String(formData.get("csv_data") ?? "");
+  if (!csvText.trim()) return { error: "Pilih file CSV terlebih dahulu." };
+  if (csvText.length > 1_000_000) return { error: "Ukuran file maksimal 1 MB." };
+
+  const preview = prepareOopCsv(csvText);
+  if (preview.errors.length || !preview.teams.length) {
+    return { error: preview.errors.slice(0, 4).join(" ") || "CSV tidak memiliki pasangan yang dapat diimpor." };
+  }
+  const access = await verifyTournamentWriteAccess(tournamentId);
+  if (!access.ok) return { error: access.error };
+  const normalizeName = (name: string) => name.normalize("NFKC").replace(/\s+/g, " ").trim().toLocaleLowerCase("id-ID");
+  const pairKey = (category: string, group: string, a: string, b: string) => `${category}|${group}|${[normalizeName(a), normalizeName(b)].sort().join("|")}`;
+
+  if (access.isDemo) {
+    const store = access.store;
+    const existingPairs = new Set(store.teams.filter((team) => team.tournament_id === tournamentId).map((team) => {
+      const playerA = store.players.find((player) => player.id === team.player_a_id)?.full_name ?? "";
+      const playerB = store.players.find((player) => player.id === team.player_b_id)?.full_name ?? "";
+      return pairKey(team.category ?? "", team.group_name ?? "", playerA, playerB);
+    }));
+    const players = new Map(store.players.filter((player) => player.tournament_id === tournamentId).map((player) => [`${player.category ?? ""}|${normalizeName(player.full_name)}`, player.id]));
+    let added = 0;
+    for (const team of preview.teams) {
+      const key = pairKey(team.category, team.groupName, team.playerOne, team.playerTwo);
+      if (existingPairs.has(key)) continue;
+      const ensurePlayer = (name: string) => {
+        const playerKey = `${team.category}|${normalizeName(name)}`;
+        const previousId = players.get(playerKey);
+        if (previousId) return previousId;
+        const id = crypto.randomUUID();
+        store.players.push({ id, tournament_id: tournamentId, full_name: name, category: team.category, created_at: new Date().toISOString() });
+        players.set(playerKey, id);
+        return id;
+      };
+      const playerAId = ensurePlayer(team.playerOne);
+      const playerBId = ensurePlayer(team.playerTwo);
+      store.teams.push({ id: crypto.randomUUID(), tournament_id: tournamentId, team_name: team.teamName, category: team.category, group_name: team.groupName, player_a_id: playerAId, player_b_id: playerBId });
+      existingPairs.add(key);
+      added += 1;
+    }
+    addDemoAuditLog(tournamentId, access.profile.role, "OOP_TEAMS_IMPORTED", `Impor ${added} pasangan dari CSV.`);
+    if (added === 0) return { success: "Semua pasangan dari file sudah terdaftar. Tidak ada duplikat yang dibuat.", savedAt: Date.now() };
+  } else {
+    const supabase = access.supabase;
+    const [{ data: existingTeams, error: teamsError }, { data: existingPlayers, error: playersError }] = await Promise.all([
+      supabase.from("teams").select("id, category, group_name, player_a:players!teams_player_a_id_fkey(full_name), player_b:players!teams_player_b_id_fkey(full_name)").eq("tournament_id", tournamentId),
+      supabase.from("players").select("id, full_name, category").eq("tournament_id", tournamentId),
+    ]);
+    if (teamsError || playersError) {
+      const dbError = teamsError ?? playersError;
+      if (dbError?.code === "42703" || dbError?.code === "PGRST204") {
+        return { error: "Skema grup belum tersedia di Supabase. Terapkan migrasi 20261211130000_category_rules_group_stages_display_media.sql, lalu coba lagi." };
+      }
+      return { error: `Data pemain/tim gagal dibaca (${dbError?.message ?? "kesalahan database"}). Periksa izin RLS Supabase.` };
+    }
+    const joinedName = (value: unknown) => Array.isArray(value) ? String((value[0] as { full_name?: string } | undefined)?.full_name ?? "") : String((value as { full_name?: string } | null)?.full_name ?? "");
+    const existingPairKeys = new Set((existingTeams ?? []).map((team) => pairKey(String(team.category ?? ""), String(team.group_name ?? ""), joinedName(team.player_a), joinedName(team.player_b))));
+    const teamsToAdd = preview.teams.filter((team) => !existingPairKeys.has(pairKey(team.category, team.groupName, team.playerOne, team.playerTwo)));
+    if (!teamsToAdd.length) return { success: "Semua pasangan dari file sudah terdaftar. Tidak ada duplikat yang dibuat.", savedAt: Date.now() };
+
+    const existingPlayersByName = new Map<string, string>();
+    for (const player of existingPlayers ?? []) {
+      const key = `${player.category ?? ""}|${normalizeName(String(player.full_name))}`;
+      if (!existingPlayersByName.has(key)) existingPlayersByName.set(key, String(player.id));
+    }
+    const assignedNames = new Set((existingTeams ?? []).flatMap((team) => [joinedName(team.player_a), joinedName(team.player_b)]
+      .filter(Boolean).map((name) => `${team.category ?? ""}|${normalizeName(name)}`)));
+    for (const team of teamsToAdd) {
+      for (const name of [team.playerOne, team.playerTwo]) {
+        const key = `${team.category}|${normalizeName(name)}`;
+        if (assignedNames.has(key)) return { error: `Pemain "${name}" sudah tergabung dalam tim lain pada kategori ini. Periksa tim yang sudah tersimpan sebelum impor.` };
+        assignedNames.add(key);
+      }
+    }
+
+    const playersToInsert = new Map<string, { tournament_id: string; full_name: string; category: string }>();
+    for (const team of teamsToAdd) for (const name of [team.playerOne, team.playerTwo]) {
+      const key = `${team.category}|${normalizeName(name)}`;
+      if (!existingPlayersByName.has(key)) playersToInsert.set(key, { tournament_id: tournamentId, full_name: name, category: team.category });
+    }
+    const insertedPlayerIds: string[] = [];
+    if (playersToInsert.size) {
+      const result = await supabase.from("players").insert([...playersToInsert.values()]).select("id, full_name, category");
+      if (result.error || !result.data) return { error: mapSupabaseWriteError(result.error ?? { message: "Player insert failed." }, "Gagal menyimpan pemain dari CSV.") };
+      for (const player of result.data) {
+        const key = `${player.category ?? ""}|${normalizeName(String(player.full_name))}`;
+        existingPlayersByName.set(key, String(player.id));
+        insertedPlayerIds.push(String(player.id));
+      }
+    }
+    const teamRows = teamsToAdd.map((team) => ({
+      tournament_id: tournamentId,
+      team_name: team.teamName,
+      category: team.category,
+      group_name: team.groupName,
+      player_a_id: existingPlayersByName.get(`${team.category}|${normalizeName(team.playerOne)}`),
+      player_b_id: existingPlayersByName.get(`${team.category}|${normalizeName(team.playerTwo)}`),
+    }));
+    const result = await supabase.from("teams").insert(teamRows);
+    if (result.error) {
+      if (insertedPlayerIds.length) await supabase.from("players").delete().in("id", insertedPlayerIds).eq("tournament_id", tournamentId);
+      if (result.error.code === "42703" || result.error.code === "PGRST204") {
+        return { error: "Kolom grup belum tersedia di Supabase. Terapkan migrasi 20261211130000_category_rules_group_stages_display_media.sql, lalu coba lagi." };
+      }
+      return { error: mapSupabaseWriteError(result.error, `Gagal menyimpan tim (${result.error.message}).` ) };
+    }
+    await supabase.from("audit_logs").insert({ tournament_id: tournamentId, actor_id: access.profile.id, action: "OOP_TEAMS_IMPORTED", detail: { teams: teamsToAdd.length } });
+  }
+
+  revalidatePath(`/tournaments/${tournamentId}`);
+  revalidatePath(`/tournaments/${tournamentId}/teams`);
+  revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
+  return { success: `Impor selesai: ${preview.teams.length} pasangan unik berhasil dimasukkan ke kategori dan grup. Tidak ada jadwal pertandingan yang dibuat.`, savedAt: Date.now() };
+}
+
+export async function generateOopMatchesAction(_previousState: ActionFeedback, formData: FormData): Promise<ActionFeedback> {
+  const tournamentId = String(formData.get("tournament_id") ?? "");
+  const csvText = String(formData.get("csv_data") ?? "");
+  if (!csvText.trim()) return { error: "Pilih file Order of Play CSV terlebih dahulu." };
+  if (csvText.length > 1_000_000) return { error: "Ukuran file maksimal 1 MB." };
+  const preview = prepareOopCsv(csvText);
+  if (preview.errors.length || !preview.matches.length) {
+    return { error: preview.errors.slice(0, 4).join(" ") || "File tidak memiliki baris jadwal pertandingan." };
+  }
+
+  const access = await verifyTournamentWriteAccess(tournamentId);
+  if (!access.ok) return { error: access.error };
+  const timeToIso = (date: string, instruction: string) => {
+    const fixedTime = instruction.match(/^(?:dimulai|not\s+before)\s+(\d{1,2}:\d{2})$/i)?.[1];
+    return fixedTime ? new Date(`${date}T${fixedTime}:00+07:00`).toISOString() : null;
+  };
+  const normalizeName = (name: string) => name.normalize("NFKC").replace(/\s+/g, " ").trim().toLocaleLowerCase("id-ID");
+  const teamKey = (category: string, group: string, playerA: string, playerB: string) =>
+    `${category}|${group}|${[normalizeName(playerA), normalizeName(playerB)].sort().join("|")}`;
+  const scheduleErrors = validateOopSchedule(preview.matches);
+  if (scheduleErrors.length) return { error: scheduleErrors.join(" ") };
+
+  if (access.isDemo) {
+    const store = access.store;
+    const existingTeams = store.teams.filter((team) => team.tournament_id === tournamentId);
+    const teamIdByKey = new Map<string, string>();
+    for (const team of existingTeams) {
+      const playerA = store.players.find((player) => player.id === team.player_a_id)?.full_name ?? "";
+      const playerB = store.players.find((player) => player.id === team.player_b_id)?.full_name ?? "";
+      teamIdByKey.set(teamKey(team.category ?? "", team.group_name ?? "", playerA, playerB), team.id);
+    }
+    const courts = store.courts.filter((court) => court.tournament_id === tournamentId && court.is_active);
+    const courtByNumber = new Map(courts.map((court) => [court.court_number, court]));
+    const scheduledCourtNumbers = [...new Set(preview.matches.map((match) => match.courtNumber))];
+    for (const number of scheduledCourtNumbers) if (!courtByNumber.has(number)) return { error: `Court ${number} belum dibuat atau tidak aktif.` };
+    for (const match of preview.matches) {
+      if (!teamIdByKey.has(match.teamA.key) || !teamIdByKey.has(match.teamB.key)) {
+        return { error: `Pasangan pada ${match.sourceMatchId} belum ditemukan di menu Teams. Impor peserta dari file yang sama terlebih dahulu.` };
+      }
+    }
+    const categorySet = new Set(preview.matches.map((match) => match.category));
+    if (store.matches.some((match) => match.tournament_id === tournamentId && match.stage === "group" && categorySet.has(match.category ?? ""))) {
+      return { error: "Jadwal group stage untuk kategori di file ini sudah ada. Hapus jadwal lama sebelum generate ulang." };
+    }
+    const matchRows = preview.matches.map((match) => {
+      const court = courtByNumber.get(match.courtNumber)!;
+      const rules = getCategoryScoringRules(match.category, "group");
+      return {
+        id: crypto.randomUUID(), tournament_id: tournamentId, round_name: "Group Stage", match_number: match.matchNumber,
+        category: match.category, group_name: match.groupName, stage: "group", status: "scheduled",
+        court_id: court.id, assigned_referee_id: court.assigned_referee, court_order: match.courtOrder,
+        scheduled_at: timeToIso(match.date, match.timeInstruction),
+        team_a_name: store.teams.find((team) => team.id === teamIdByKey.get(match.teamA.key))!.team_name,
+        team_b_name: store.teams.find((team) => team.id === teamIdByKey.get(match.teamB.key))!.team_name,
+        winner_team: null, score: createInitialScoreState({ ...rules }),
+        timing: { startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null },
+      };
+    });
+    store.matches.push(...matchRows);
+    addDemoAuditLog(tournamentId, access.profile.role, "OOP_MATCHES_GENERATED", `Generate ${matchRows.length} match dari Order of Play CSV.`);
+  } else {
+    const supabase = access.supabase;
+    const categoryIds = [...new Set(preview.matches.map((match) => match.category))];
+    const courtNumbers = [...new Set(preview.matches.map((match) => match.courtNumber))];
+    const [{ data: teams, error: teamsError }, { data: courts, error: courtsError }] = await Promise.all([
+      supabase.from("teams").select("id, team_name, category, group_name, player_a:players!teams_player_a_id_fkey(full_name), player_b:players!teams_player_b_id_fkey(full_name)").eq("tournament_id", tournamentId).in("category", categoryIds),
+      supabase.from("courts").select("id, court_number, court_name, assigned_referee, is_active").eq("tournament_id", tournamentId).in("court_number", courtNumbers),
+    ]);
+    if (teamsError || courtsError) {
+      const error = teamsError ?? courtsError;
+      if (error?.code === "42703" || error?.code === "PGRST204") return { error: "Kolom kategori/grup belum tersedia. Terapkan migrasi kategori dan penugasan match terlebih dahulu." };
+      return { error: `Data peserta/court tidak bisa dimuat (${error?.message ?? "kesalahan database"}).` };
+    }
+    const readPlayerName = (value: unknown) => Array.isArray(value) ? String((value[0] as { full_name?: string } | undefined)?.full_name ?? "") : String((value as { full_name?: string } | null)?.full_name ?? "");
+    const teamIdByKey = new Map((teams ?? []).map((team) => [teamKey(String(team.category ?? ""), String(team.group_name ?? ""), readPlayerName(team.player_a), readPlayerName(team.player_b)), String(team.id)]));
+    const courtByNumber = new Map((courts ?? []).map((court) => [Number(court.court_number), court]));
+    for (const number of courtNumbers) {
+      const court = courtByNumber.get(number);
+      if (!court?.is_active) return { error: `Court ${number} belum dibuat atau tidak aktif di turnamen ini.` };
+    }
+    for (const match of preview.matches) {
+      if (!teamIdByKey.has(match.teamA.key) || !teamIdByKey.has(match.teamB.key)) {
+        return { error: `Pasangan pada ${match.sourceMatchId} belum ditemukan di menu Teams. Impor peserta dari file yang sama terlebih dahulu.` };
+      }
+    }
+
+    const [{ data: existingGroupMatches, error: groupMatchesError }, { data: courtQueue, error: courtQueueError }] = await Promise.all([
+      supabase.from("matches").select("id, category").eq("tournament_id", tournamentId).eq("stage", "group").in("category", categoryIds).neq("status", "cancelled"),
+      supabase.from("matches").select("id, court_id, court_order, status").eq("tournament_id", tournamentId).in("court_id", (courts ?? []).map((court) => String(court.id))).neq("status", "cancelled"),
+    ]);
+    if (groupMatchesError || courtQueueError) {
+      const error = groupMatchesError ?? courtQueueError;
+      return { error: `Jadwal yang sudah ada gagal diperiksa (${error?.message ?? "kesalahan database"}).` };
+    }
+    if (existingGroupMatches?.length) return { error: "Jadwal group stage untuk kategori di file ini sudah ada. Hapus jadwal lama sebelum generate ulang." };
+    const scheduledOrders = new Set((courtQueue ?? []).map((match) => `${match.court_id}:${match.court_order}`));
+    const occupied = preview.matches.find((match) => {
+      const court = courtByNumber.get(match.courtNumber);
+      return court && scheduledOrders.has(`${court.id}:${match.courtOrder}`);
+    });
+    if (occupied) return { error: `Urutan ${occupied.courtOrder} di Court ${occupied.courtNumber} sudah dipakai match lain. Kosongkan urutan tersebut sebelum generate.` };
+
+    const rows = preview.matches.map((match) => {
+      const court = courtByNumber.get(match.courtNumber)!;
+      const rules = getCategoryScoringRules(match.category, "group");
+      return {
+        tournament_id: tournamentId, round_name: "Group Stage", match_number: match.matchNumber,
+        status: "scheduled", court_id: court.id, assigned_referee_id: court.assigned_referee,
+        court_order: match.courtOrder, scheduled_at: timeToIso(match.date, match.timeInstruction),
+        category: match.category, stage: "group", group_name: match.groupName,
+        team_a: teamIdByKey.get(match.teamA.key), team_b: teamIdByKey.get(match.teamB.key),
+        scoring_mode: rules.scoringMode, sets_to_win: rules.setsToWin, tiebreak_points: rules.tieBreakPoints,
+        score_state: createInitialScoreState({ ...rules }), created_by: access.profile.id,
+      };
+    });
+    const { error } = await supabase.from("matches").insert(rows);
+    if (error) return { error: mapSupabaseWriteError(error, `Gagal membuat jadwal (${error.message}). Pastikan migrasi penjadwalan sudah diterapkan.`) };
+    await supabase.from("audit_logs").insert({ tournament_id: tournamentId, actor_id: access.profile.id, action: "OOP_MATCHES_GENERATED", detail: { matches: rows.length, courts: courtNumbers.length } });
+  }
+
+  revalidatePath(`/tournaments/${tournamentId}`);
+  revalidatePath(`/tournaments/${tournamentId}/matches`);
+  revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
+  revalidatePath("/scoring");
+  revalidatePath("/live-display");
+  return { success: `${preview.matches.length} pertandingan berhasil dijadwalkan sesuai urutan Order of Play di ${new Set(preview.matches.map((match) => match.courtNumber)).size} court. Wasit mengikuti penugasan masing-masing court.`, savedAt: Date.now() };
+}
 const allowedStatuses = ["draft", "scheduled", "live", "completed", "cancelled"] as const;
 type TournamentStatus = (typeof allowedStatuses)[number];
 
@@ -210,8 +457,8 @@ export async function createPlayerAction(
 ): Promise<ActionFeedback> {
   const tournamentId = String(formData.get("tournament_id") ?? "");
   const fullName = String(formData.get("full_name") ?? "").trim();
-  const category = String(formData.get("category") ?? "men_open");
-  const allowedCategories = ["men_open", "women_open", "mixed_open", "men_35_plus", "women_35_plus", "mixed_35_plus"];
+  const category = String(formData.get("category") ?? "lower_bronze_mens");
+  const allowedCategories: readonly string[] = TOURNAMENT_CATEGORIES.map((item) => item.id);
   if (!fullName) return { error: "Nama pemain wajib diisi." };
   if (fullName.length > 100) return { error: "Nama pemain maksimal 100 karakter." };
   if (!allowedCategories.includes(category)) return { error: "Kategori pemain tidak valid." };
@@ -267,34 +514,39 @@ export async function createTeamAction(
   const tournamentId = String(formData.get("tournament_id") ?? "");
   const teamName = String(formData.get("team_name") ?? "").trim();
   const category = String(formData.get("category") ?? "").trim();
-  const participantFormat = String(formData.get("participant_format") ?? "team");
-  const playerAId = String(formData.get("player_a_id") ?? "").trim() || null;
-  const playerBId = String(formData.get("player_b_id") ?? "").trim() || null;
-  const allowedCategories = ["men_open", "women_open", "mixed_open", "men_35_plus", "women_35_plus", "mixed_35_plus"];
+  const playerAName = String(formData.get("player_a_name") ?? "").trim();
+  const playerBName = String(formData.get("player_b_name") ?? "").trim();
+  const groupName = String(formData.get("group_name") ?? "").trim().toUpperCase();
+  const preset = TOURNAMENT_CATEGORIES.find((item) => item.id === category);
 
-  if (!allowedCategories.includes(category)) return { error: "Pilih kategori tim yang valid." };
-  if (participantFormat !== "solo" && participantFormat !== "team") return { error: "Pilih format peserta yang valid." };
-  if (!playerAId || (participantFormat === "solo" && playerBId) || (participantFormat === "team" && !playerBId)) {
-    return { error: participantFormat === "solo" ? "Pilih satu pemain untuk kategori solo." : "Pilih dua pemain untuk kategori team." };
-  }
-  if (playerAId === playerBId) return { error: "Pemain dalam satu pasangan harus berbeda." };
+  if (!preset) return { error: "Pilih salah satu dari empat kategori resmi." };
+  if (!playerAName || !playerBName) return { error: "Nama kedua pemain wajib diisi." };
+  if (playerAName.length > 100 || playerBName.length > 100) return { error: "Nama pemain maksimal 100 karakter." };
+  if (playerAName.toLocaleLowerCase() === playerBName.toLocaleLowerCase()) return { error: "Nama pemain dalam satu pasangan harus berbeda." };
   if (teamName.length > 120) return { error: "Nama tim maksimal 120 karakter." };
+  if (!groupNames(preset.groups).includes(groupName)) return { error: "Pilih grup yang valid untuk kategori ini." };
 
   const access = await verifyTournamentWriteAccess(tournamentId);
   if (!access.ok) return { error: access.error };
 
-  let pairName: string | null = null;
+  const pairName = `${playerAName} / ${playerBName}`;
+  const finalTeamName = teamName || pairName;
+  const normalizePlayerName = (name: string) => name.normalize("NFKC").trim().toLocaleLowerCase("id-ID");
+  const submittedPlayerNames = [normalizePlayerName(playerAName), normalizePlayerName(playerBName)];
   if (access.isDemo) {
-    const playerIds = [playerAId, playerBId].filter((playerId): playerId is string => Boolean(playerId));
-    const pairPlayers = access.store.players.filter(
-      (player) => player.tournament_id === tournamentId && playerIds.includes(player.id),
+    const categoryTeams = access.store.teams.filter((team) => team.tournament_id === tournamentId && team.category === category);
+    if (categoryTeams.length >= preset.teams) return { error: `Kategori ${preset.label} sudah mencapai batas ${preset.teams} tim.` };
+    if (categoryTeams.filter((team) => team.group_name === groupName).length >= preset.teamsPerGroup) return { error: `Grup ${groupName} sudah penuh (${preset.teamsPerGroup} tim).` };
+    const usedPlayerNames = new Set(categoryTeams.flatMap((team) => [team.player_a_id, team.player_b_id]
+      .map((playerId) => access.store.players.find((player) => player.id === playerId)?.full_name)
+      .filter((name): name is string => Boolean(name)).map(normalizePlayerName)));
+    if (submittedPlayerNames.some((name) => usedPlayerNames.has(name))) return { error: "Pemain tersebut sudah terdaftar pada pasangan lain di kategori ini." };
+    const playerAId = crypto.randomUUID();
+    const playerBId = crypto.randomUUID();
+    access.store.players.push(
+      { id: playerAId, tournament_id: tournamentId, full_name: playerAName, category, created_at: new Date().toISOString() },
+      { id: playerBId, tournament_id: tournamentId, full_name: playerBName, category, created_at: new Date().toISOString() },
     );
-    if (pairPlayers.length !== playerIds.length || pairPlayers.some((player) => player.category !== category)) {
-      return { error: "Pemain harus terdaftar di turnamen ini dan memiliki kategori yang sama." };
-    }
-    pairName = pairPlayers.map((player) => player.full_name).join(" / ");
-    const finalTeamName = teamName || pairName;
-    if (!finalTeamName) return { error: "Nama pasangan tidak dapat dibuat." };
     access.store.teams.push({
       id: crypto.randomUUID(),
       tournament_id: tournamentId,
@@ -302,35 +554,49 @@ export async function createTeamAction(
       category,
       player_a_id: playerAId,
       player_b_id: playerBId,
+      group_name: groupName,
     });
     addDemoAuditLog(tournamentId, access.profile.role, "TEAM_ADDED", `Menambahkan tim ${finalTeamName}.`);
   } else {
-    const playerIds = [playerAId, playerBId].filter((playerId): playerId is string => Boolean(playerId));
-    const { data: pairPlayers, error: playersError } = await access.supabase
-      .from("players")
-      .select("id, full_name, category")
-      .eq("tournament_id", tournamentId)
-      .in("id", playerIds);
-    if (playersError || pairPlayers?.length !== playerIds.length || pairPlayers.some((player) => player.category !== category)) {
-      return { error: "Pemain harus terdaftar di turnamen ini dan memiliki kategori yang sama." };
-    }
-    pairName = pairPlayers.map((player) => player.full_name).join(" / ");
-    const finalTeamName = teamName || pairName;
-    if (!finalTeamName) return { error: "Nama pasangan tidak dapat dibuat." };
+    const [teamsCountResult, groupCountResult, existingPlayersResult] = await Promise.all([
+      access.supabase.from("teams").select("id", { count: "exact", head: true }).eq("tournament_id", tournamentId).eq("category", category),
+      access.supabase.from("teams").select("id", { count: "exact", head: true }).eq("tournament_id", tournamentId).eq("category", category).eq("group_name", groupName),
+      access.supabase.from("teams").select("player_a:players!teams_player_a_id_fkey(full_name), player_b:players!teams_player_b_id_fkey(full_name)").eq("tournament_id", tournamentId).eq("category", category),
+    ]);
+    if (teamsCountResult.error || groupCountResult.error || existingPlayersResult.error) return { error: "Batas atau daftar peserta kategori/grup tidak dapat diperiksa." };
+    if ((teamsCountResult.count ?? 0) >= preset.teams) return { error: `Kategori ${preset.label} sudah mencapai batas ${preset.teams} tim.` };
+    if ((groupCountResult.count ?? 0) >= preset.teamsPerGroup) return { error: `Grup ${groupName} sudah penuh (${preset.teamsPerGroup} tim).` };
+    const existingPlayerNames = new Set((existingPlayersResult.data ?? []).flatMap((team) => {
+      const playerA = Array.isArray(team.player_a) ? team.player_a[0] : team.player_a;
+      const playerB = Array.isArray(team.player_b) ? team.player_b[0] : team.player_b;
+      return [playerA?.full_name, playerB?.full_name].filter((name): name is string => Boolean(name)).map(normalizePlayerName);
+    }));
+    if (submittedPlayerNames.some((name) => existingPlayerNames.has(name))) return { error: "Pemain tersebut sudah terdaftar pada pasangan lain di kategori ini." };
+
+    const { data: players, error: playerInsertError } = await access.supabase.from("players").insert([
+      { tournament_id: tournamentId, full_name: playerAName, category },
+      { tournament_id: tournamentId, full_name: playerBName, category },
+    ]).select("id");
+    if (playerInsertError || players?.length !== 2) return { error: mapSupabaseWriteError(playerInsertError ?? { message: "Two player rows were not created." }, "Gagal menyimpan nama pemain.") };
     const { error } = await access.supabase.from("teams").insert({
       tournament_id: tournamentId,
       team_name: finalTeamName,
       category,
-      player_a_id: playerAId,
-      player_b_id: playerBId,
+      player_a_id: players[0].id,
+      player_b_id: players[1].id,
+      group_name: groupName,
     });
-    if (error) return { error: mapSupabaseWriteError(error, "Gagal menambahkan tim.") };
+    if (error) {
+      await access.supabase.from("players").delete().in("id", players.map((player) => player.id)).eq("tournament_id", tournamentId);
+      return { error: mapSupabaseWriteError(error, "Gagal menambahkan tim.") };
+    }
   }
 
+  revalidatePath(`/tournaments/${tournamentId}`);
   revalidatePath(`/tournaments/${tournamentId}/teams`);
   revalidatePath(`/tournaments/${tournamentId}/matches`);
   revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
-  return { success: `${participantFormat === "solo" ? "Pemain solo" : "Pasangan"} "${teamName || pairName}" ditambahkan.`, savedAt: Date.now() };
+  return { success: `Tim "${finalTeamName}" ditambahkan ke Grup ${groupName}.`, savedAt: Date.now() };
 }
 
 export async function deleteTeamAction(formData: FormData) {

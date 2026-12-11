@@ -4,14 +4,14 @@ import { notFound } from "next/navigation";
 import { EmptyState } from "@/components/app-shell";
 import { getTournamentAccess } from "@/lib/auth/tournaments";
 import { getDemoStore } from "@/lib/demo/store";
-import { calculateStandings, createInitialScoreState, type MatchScoreState } from "@/lib/padel/scoring";
+import { calculateStandings, createInitialScoreState, normalizeScoreState, type MatchScoreState } from "@/lib/padel/scoring";
 import { buildBracketNodeMatches } from "@/lib/padel/bracket";
+import { categoryLabel as getCategoryLabel } from "@/lib/padel/categories";
 import { readLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
 import { TournamentBracketTree } from "@/components/tournament-bracket-tree";
 import { BracketGeneratorForm } from "@/components/bracket-generator-form";
 import {
   deleteCourtAction,
-  deletePlayerAction,
   deleteTeamAction,
   deleteTournamentRefereeAction,
   toggleCourtActiveAction,
@@ -19,23 +19,23 @@ import {
 import {
   AddCourtForm,
   AssignCourtRefereeForm,
-  AddPlayerForm,
   AddRefereeForm,
   AddTeamForm,
   CreateRefereeAccountForm,
 } from "@/components/tournament-section-forms";
 import { MatchScoringConsole, type ScoringMatchItem } from "@/components/match-scoring-console";
+import { OopScheduleImportForm } from "@/components/oop-schedule-import-form";
+import { OopScheduleGeneratorForm } from "@/components/oop-schedule-generator-form";
 
 export const instant = false;
 
-const sectionKeys = ["players", "teams", "matches", "courts", "referees", "standings-bracket"] as const;
+const sectionKeys = ["teams", "matches", "courts", "referees", "standings-bracket"] as const;
 type SectionKey = (typeof sectionKeys)[number];
 type Row = Record<string, string | number | boolean | null>;
 
 const sectionInfo: Record<SectionKey, { title: string; description: string }> = {
-  players: { title: "Players", description: "Kelola daftar pemain yang terdaftar di turnamen ini." },
   teams: { title: "Teams", description: "Kelola pasangan/tim peserta dan kategori pertandingan." },
-  matches: { title: "Matches & Scoring", description: "Jadwal hasil generate bracket, lengkap dengan court, wasit, dan waktu pertandingan." },
+  matches: { title: "Matches & Scoring", description: "Atur urutan, court, wasit, dan waktu pertandingan." },
   courts: { title: "Courts", description: "Konfigurasi lapangan, status aktif, dan penugasan wasit." },
   referees: { title: "Referees", description: "Daftar wasit yang ditugaskan pada turnamen ini." },
   "standings-bracket": { title: "Standings / Bracket", description: "Klasemen sementara dan ringkasan hasil babak gugur." },
@@ -69,7 +69,6 @@ async function TournamentSectionContent({
   let rows: Row[] = [];
   let errorText: string | null = null;
 let refereeOptions: { id: string; full_name: string }[] = [];
-let teamPlayerOptions: { id: string; full_name: string; category: string | null }[] = [];
 let courtReferees: { user_id: string; label: string }[] = [];
 let courtsWithBusyReferee = new Set<string>();
 let displayMatchIds: string[] = [];
@@ -86,51 +85,14 @@ let displayMatchIds: string[] = [];
       .filter((referee) => referee.is_active && !assignedRefereeIds.has(referee.id))
       .map((referee) => ({ id: referee.id, full_name: referee.full_name }));
 
-    if (sectionKey === "players") {
-      const players = store.players.filter((p) => p.tournament_id === id);
-      return (
-        <>
-          <div className="workspace-section-heading">
-            <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
-          </div>
-          <AddPlayerForm tournamentId={id} />
-          {players.length === 0 ? (
-            <EmptyState icon="▦" title="Belum ada pemain" description="Tambahkan pemain pertama untuk turnamen ini." />
-          ) : (
-            <div className="workspace-record-list">
-              {players.map((p) => (
-                <article className="workspace-record" key={p.id}>
-                  <div><b>{p.full_name}</b></div>
-                  <div className="record-actions">
-                    <span>Registered player</span>
-                    <form action={deletePlayerAction}>
-                      <input type="hidden" name="tournament_id" value={id} />
-                      <input type="hidden" name="player_id" value={p.id} />
-                      <button type="submit" className="mini-danger-btn">Hapus</button>
-                    </form>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </>
-      );
-    }
-
     if (sectionKey === "teams") {
       return (
         <>
           <div className="workspace-section-heading">
             <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
           </div>
-          <AddTeamForm
-            tournamentId={id}
-            players={store.players.filter((player) => player.tournament_id === id).map((player) => ({
-              id: player.id,
-              full_name: player.full_name,
-              category: player.category ?? null,
-            }))}
-          />
+          <OopScheduleImportForm tournamentId={id} />
+          <AddTeamForm tournamentId={id} />
           {tournamentTeams.length === 0 ? (
             <EmptyState icon="▦" title="Belum ada tim" description="Tambahkan pasangan tim untuk memulai penjadwalan match." />
           ) : (
@@ -139,7 +101,7 @@ let displayMatchIds: string[] = [];
                 <article className="workspace-record" key={t.id}>
                   <div><b>{t.team_name}</b></div>
                   <div className="record-actions">
-                    <span>{t.category ?? "Category not set"} · {t.player_a_id && !t.player_b_id ? "Solo" : "Team"}</span>
+                    <span>{t.category ?? "Category not set"} · Grup {t.group_name ?? "belum ditentukan"}</span>
                     <form action={deleteTeamAction}>
                       <input type="hidden" name="tournament_id" value={id} />
                       <input type="hidden" name="team_id" value={t.id} />
@@ -254,6 +216,8 @@ let displayMatchIds: string[] = [];
         court_label: (m.court_id && courtMap.get(m.court_id)) || "Belum ada court",
         referee_label: m.court_id ? (() => { const court = tournamentCourts.find((item) => item.id === m.court_id); return court?.assigned_referee ? refereeMap.get(court.assigned_referee) ?? null : null; })() : null,
         category: teamA?.category ?? null,
+        group_name: m.group_name ?? null,
+        schedule_note: m.schedule_note ?? null,
         participant_format: teamA?.player_a_id && !teamA.player_b_id ? "solo" : "team",
         scheduled_at: m.scheduled_at ?? null,
         team_a_name: m.team_a_name,
@@ -269,6 +233,7 @@ let displayMatchIds: string[] = [];
           <div className="workspace-section-heading">
             <div><span className="section-overline">MATCHES & SCORING</span><h2>{title}</h2><p>{description}</p></div>
           </div>
+          <OopScheduleGeneratorForm tournamentId={id} />
           <MatchScoringConsole
             matches={scoringMatches}
             courts={tournamentCourts.map((c) => ({
@@ -374,41 +339,33 @@ let displayMatchIds: string[] = [];
   // Supabase Mode
   if (!supabase) notFound();
 
-  if (sectionKey === "players") {
+  if (sectionKey === "teams") {
     const result = await supabase
-      .from("players")
-      .select("id, full_name, created_at")
+      .from("teams")
+      .select("id, team_name, category, group_name, player_a:players!teams_player_a_id_fkey(full_name), player_b:players!teams_player_b_id_fkey(full_name)")
       .eq("tournament_id", id)
-      .order("created_at", { ascending: true });
-    rows = (result.data ?? []) as Row[];
+      .order("category", { ascending: true })
+      .order("group_name", { ascending: true })
+      .order("team_name", { ascending: true });
+    rows = (result.data ?? []).map((team) => {
+      const oneName = (value: unknown) => Array.isArray(value) ? String((value[0] as { full_name?: string } | undefined)?.full_name ?? "") : String((value as { full_name?: string } | null)?.full_name ?? "");
+      return {
+        id: String(team.id),
+        team_name: String(team.team_name),
+        category: team.category ? String(team.category) : null,
+        group_name: team.group_name ? String(team.group_name) : null,
+        player_names: [oneName(team.player_a), oneName(team.player_b)].filter(Boolean).join(" / "),
+      } as Row;
+    });
     errorText = result.error?.message ?? null;
-  } else if (sectionKey === "teams") {
-    const [result, playersResult] = await Promise.all([
-      supabase
-        .from("teams")
-        .select("id, team_name, category, player_a_id, player_b_id")
-        .eq("tournament_id", id)
-        .order("team_name", { ascending: true }),
-      supabase
-        .from("players")
-        .select("id, full_name, category")
-        .eq("tournament_id", id)
-        .order("full_name", { ascending: true }),
-    ]);
-    rows = (result.data ?? []) as Row[];
-    teamPlayerOptions = (playersResult.data ?? []).map((player) => ({
-      id: String(player.id),
-      full_name: String(player.full_name),
-      category: player.category ? String(player.category) : null,
-    }));
-    errorText = result.error?.message ?? playersResult.error?.message ?? null;
   } else if (sectionKey === "matches") {
-    const [matchesRes, courtsRes] = await Promise.all([
+      const [matchesRes, courtsRes, membershipRes, brandingRes] = await Promise.all([
       supabase
         .from("matches")
-        .select("id, round_name, match_number, status, court_id, winner_team, scheduled_at, score_state, scoring_mode, sets_to_win, bracket_round_index, bracket_category, placeholder_a, placeholder_b, team_a:teams!matches_team_a_fkey(team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(team_name, category, player_a_id, player_b_id)")
+        .select("id, round_name, match_number, status, court_id, assigned_referee_id, court_order, winner_team, scheduled_at, score_state, scoring_mode, sets_to_win, category, stage, group_name, bracket_round_index, bracket_category, placeholder_a, placeholder_b, referee_id_at_start, referee_name_at_start, team_a:teams!matches_team_a_fkey(id, team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(id, team_name, category, player_a_id, player_b_id)")
         .eq("tournament_id", id)
-        .not("bracket_round_index", "is", null)
+        .order("court_id", { ascending: true, nullsFirst: false })
+        .order("court_order", { ascending: true })
         .order("scheduled_at", { ascending: true, nullsFirst: false })
         .order("match_number", { ascending: true }),
       supabase
@@ -416,16 +373,27 @@ let displayMatchIds: string[] = [];
         .select("id, court_number, court_name, assigned_referee")
         .eq("tournament_id", id)
         .order("court_number", { ascending: true }),
+      supabase.from("tournament_users").select("user_id").eq("tournament_id", id).eq("role", "referee"),
+      supabase.from("event_branding").select("config").eq("tournament_id", id).maybeSingle(),
     ]);
     errorText = matchesRes.error?.message ?? null;
     const courtRows = (courtsRes.data ?? []) as { id: string; court_number: number; court_name: string | null; assigned_referee: string | null }[];
     const courtMap = new Map(courtRows.map((c) => [c.id, c.court_name ?? `Court ${c.court_number}`]));
-    const refereeIds = [...new Set(courtRows.map((court) => court.assigned_referee).filter((value): value is string => Boolean(value)))];
+    const matchRows = matchesRes.data ?? [];
+    const assignedRefereeByCourt = new Map(courtRows.map((court) => [court.id, court.assigned_referee]));
+    const busyReferees = new Set(matchRows.filter((match) => match.status === "live" || match.status === "paused")
+      .map((match) => match.assigned_referee_id ?? (match.court_id ? assignedRefereeByCourt.get(String(match.court_id)) : null))
+      .filter((value): value is string => Boolean(value)));
+    const refereeIds = [...new Set([
+      ...courtRows.map((court) => court.assigned_referee),
+      ...(membershipRes.data ?? []).map((membership) => membership.user_id),
+      ...matchRows.map((match) => match.assigned_referee_id),
+    ].filter((value): value is string => Boolean(value)))];
     const refereeRows = refereeIds.length ? await supabase.from("profiles").select("id, full_name").in("id", refereeIds) : { data: [], error: null };
     errorText = errorText ?? refereeRows.error?.message ?? null;
     const refereeMap = new Map((refereeRows.data ?? []).map((referee) => [String(referee.id), String(referee.full_name ?? "Wasit")]));
     const oneTeam = <T,>(team: T[] | T | null): T | null => (Array.isArray(team) ? team[0] : team) ?? null;
-    const matchRows = matchesRes.data ?? [];
+    const displayIds = readLiveDisplayMatchIds(brandingRes.data?.config);
 
     const scoringMatches: ScoringMatchItem[] = matchRows.map((m) => {
       const teamA = oneTeam(m.team_a);
@@ -439,8 +407,18 @@ let displayMatchIds: string[] = [];
         status: String(m.status ?? "scheduled"),
         court_id: courtId,
         court_label: (courtId && courtMap.get(courtId)) || "Court belum ditentukan",
-        referee_label: courtId ? refereeMap.get(courtRows.find((court) => court.id === courtId)?.assigned_referee ?? "") ?? null : null,
+        referee_label: (m.referee_name_at_start && m.status !== "scheduled" ? m.referee_name_at_start : null)
+          ?? (m.assigned_referee_id ? refereeMap.get(String(m.assigned_referee_id)) : null)
+          ?? (courtId ? refereeMap.get(courtRows.find((court) => court.id === courtId)?.assigned_referee ?? "") ?? null : null),
+        assigned_referee_id: m.assigned_referee_id ? String(m.assigned_referee_id)
+          : courtId ? courtRows.find((court) => court.id === courtId)?.assigned_referee ?? null : null,
+        court_order: Number(m.court_order ?? m.match_number ?? 1),
+        display_selected: displayIds.includes(String(m.id)),
+        unavailable_referee_ids: [...busyReferees],
+        participants_ready: Boolean(teamA?.id && teamB?.id),
         category: m.bracket_category ?? teamA?.category ?? teamB?.category ?? null,
+        group_name: m.group_name ? String(m.group_name) : null,
+        schedule_note: null,
         participant_format: teamA?.player_a_id && !teamA?.player_b_id ? "solo" : "team",
         scheduled_at: m.scheduled_at ? String(m.scheduled_at) : null,
         team_a_name: teamA?.team_name ?? m.placeholder_a ?? "Menunggu pemenang",
@@ -455,6 +433,7 @@ let displayMatchIds: string[] = [];
         <div className="workspace-section-heading">
           <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
         </div>
+        <OopScheduleGeneratorForm tournamentId={id} />
         {errorText ? (
           <div className="notice" role="alert"><span>!</span><p>Data match tidak dapat dimuat ({errorText}).</p></div>
         ) : (
@@ -465,7 +444,10 @@ let displayMatchIds: string[] = [];
               tournament_id: id,
               label: c.court_name ?? `Court ${c.court_number}`,
             }))}
+            referees={(refereeRows.data ?? []).map((referee) => ({ id: String(referee.id), tournament_id: id, label: String(referee.full_name ?? "Wasit") }))}
             isDemo={false}
+            canAssignCourt
+            canManageSchedule
             readOnly
           />
         )}
@@ -524,16 +506,19 @@ let displayMatchIds: string[] = [];
   } else {
     // Supabase bracket and standings
     const [teamsRes, matchesRes, courtsRes, brandingRes] = await Promise.all([
-      supabase.from("teams").select("id, team_name, category, player_a_id, player_b_id").eq("tournament_id", id),
-      supabase.from("matches").select("id, round_name, match_number, status, winner_team, court_id, referee_id_at_start, referee_name_at_start, scheduled_at, team_a, team_b, score_state, bracket_round_index, bracket_slot_index, bracket_category, next_match_id, next_match_side, placeholder_a, placeholder_b, team_a_row:teams!matches_team_a_fkey(team_name, category), team_b_row:teams!matches_team_b_fkey(team_name, category)").eq("tournament_id", id).order("match_number", { ascending: true }),
+      supabase.from("teams").select("id, team_name, category, group_name, player_a_id, player_b_id").eq("tournament_id", id),
+      supabase.from("matches").select("id, round_name, match_number, status, winner_team, court_id, assigned_referee_id, referee_id_at_start, referee_name_at_start, scheduled_at, team_a, team_b, score_state, category, stage, group_name, bracket_round_index, bracket_slot_index, bracket_category, next_match_id, next_match_side, placeholder_a, placeholder_b, team_a_row:teams!matches_team_a_fkey(team_name, category), team_b_row:teams!matches_team_b_fkey(team_name, category)").eq("tournament_id", id).order("match_number", { ascending: true }),
       supabase.from("courts").select("id, court_number, court_name, assigned_referee, is_active").eq("tournament_id", id).order("court_number", { ascending: true }),
       supabase.from("event_branding").select("config").eq("tournament_id", id).maybeSingle(),
     ]);
     displayMatchIds = readLiveDisplayMatchIds(brandingRes.data?.config);
-    const teamsData = (teamsRes.data ?? []) as { id: string; team_name: string; category: string | null }[];
+    const teamsData = (teamsRes.data ?? []) as { id: string; team_name: string; category: string | null; group_name: string | null }[];
     const teamsById = new Map(teamsData.map((team) => [team.id, team]));
     const activeAssignedCourts = (courtsRes.data ?? []).filter((court) => court.is_active && court.assigned_referee);
-    const courtRefereeIds = [...new Set(activeAssignedCourts.map((court) => String(court.assigned_referee)))];
+    const courtRefereeIds = [...new Set([
+      ...activeAssignedCourts.map((court) => String(court.assigned_referee)),
+      ...(matchesRes.data ?? []).map((match) => match.assigned_referee_id ? String(match.assigned_referee_id) : null).filter((value): value is string => Boolean(value)),
+    ])];
     const courtRefereeRows = courtRefereeIds.length
       ? await supabase.from("profiles").select("id, full_name, is_active, role, approval_status").in("id", courtRefereeIds)
       : { data: [], error: null };
@@ -551,6 +536,7 @@ let displayMatchIds: string[] = [];
       team_a: string | null;
       team_b: string | null;
       court_id: string | null;
+      assigned_referee_id: string | null;
       referee_id_at_start: string | null;
       referee_name_at_start: string | null;
       scheduled_at: string | null;
@@ -558,6 +544,9 @@ let displayMatchIds: string[] = [];
       bracket_round_index: number | null;
       bracket_slot_index: number | null;
       bracket_category: string | null;
+      category: string | null;
+      stage: string | null;
+      group_name: string | null;
       next_match_id: string | null;
       next_match_side: "A" | "B" | null;
       placeholder_a: string | null;
@@ -573,13 +562,15 @@ let displayMatchIds: string[] = [];
         id: match.id,
         round_name: match.round_name,
         match_number: match.match_number,
-        category: match.bracket_category ?? teamA?.category ?? teamB?.category ?? null,
+        category: match.bracket_category ?? match.category ?? teamA?.category ?? teamB?.category ?? null,
         status: match.status,
         court_id: match.court_id,
         referee_id_at_start: match.referee_id_at_start,
         referee_name_at_start: match.referee_name_at_start,
         scheduled_at: match.scheduled_at,
-        referee_label: match.court_id ? validCourtReferees.get(String(courtsRes.data?.find((court) => String(court.id) === match.court_id)?.assigned_referee ?? "")) ?? null : null,
+        referee_label: (match.referee_name_at_start && match.status !== "scheduled" ? match.referee_name_at_start : null)
+          ?? (match.assigned_referee_id ? validCourtReferees.get(String(match.assigned_referee_id)) : null)
+          ?? (match.court_id ? validCourtReferees.get(String(courtsRes.data?.find((court) => String(court.id) === match.court_id)?.assigned_referee ?? "")) ?? null : null),
         team_a_name: teamA?.team_name ?? match.placeholder_a ?? "BYE",
         team_b_name: teamB?.team_name ?? match.placeholder_b ?? "BYE",
         winner_team: match.winner_team,
@@ -592,12 +583,52 @@ let displayMatchIds: string[] = [];
         placeholder_b: match.placeholder_b,
       };
     }), new Map((courtsRes.data ?? []).map((court) => [String(court.id), String(court.court_name ?? `Court ${court.court_number}`)])));
+    const groupCategories = [...new Set(teamsData.filter((team) => team.group_name).map((team) => team.category ?? "__uncategorized__"))];
+    const groupStandings = groupCategories.flatMap((category) => {
+      const categoryTeams = teamsData.filter((team) => (team.category ?? "__uncategorized__") === category && team.group_name);
+      const groups = [...new Set(categoryTeams.map((team) => team.group_name!))].sort();
+      return groups.map((groupName) => {
+        const groupTeams = categoryTeams.filter((team) => team.group_name === groupName);
+        const groupMatches = matchesData.filter((match) => match.stage === "group" && match.group_name === groupName && (match.category ?? match.bracket_category ?? "__uncategorized__") === category);
+        const oneTeam = (value: typeof matchesData[number]["team_a_row"]) => Array.isArray(value) ? value[0] ?? null : value;
+        const standings = calculateStandings(groupTeams, groupMatches.map((match) => {
+          const teamA = oneTeam(match.team_a_row);
+          const teamB = oneTeam(match.team_b_row);
+          return {
+            status: match.status,
+            team_a_id: match.team_a ?? null,
+            team_b_id: match.team_b ?? null,
+            team_a_name: teamA?.team_name ?? null,
+            team_b_name: teamB?.team_name ?? null,
+            winner_team: match.winner_team,
+            score: match.score_state ? normalizeScoreState(match.score_state) : null,
+          };
+        }));
+        return { category, groupName, standings };
+      });
+    });
     const completedMatches = matchesData.filter((m) => m.status === "completed" && m.winner_team);
     return (
       <>
         <div className="workspace-section-heading">
           <div><span className="section-overline">STANDINGS & BRACKET</span><h2>{title}</h2><p>{description}</p></div>
         </div>
+        {groupStandings.length > 0 && (
+          <section className="group-standings-section">
+            <h3>Klasemen Group Stage</h3>
+            <p>Urutan mengikuti persentase kemenangan, head-to-head untuk dua peserta seri, lalu selisih game dan poin kecil.</p>
+            <div className="group-standings-grid">
+              {groupStandings.map((group) => (
+                <article className="group-standings-card" key={group.category + ":" + group.groupName}>
+                  <header><b>{group.category === "__uncategorized__" ? "Tanpa kategori" : getCategoryLabel(group.category)} · Grup {group.groupName}</b></header>
+                  <table><thead><tr><th>#</th><th>Tim</th><th>W-L</th><th>Win %</th><th>Game ±</th><th>Poin ±</th></tr></thead>
+                    <tbody>{group.standings.map((row, index) => <tr key={row.teamId}><td>{index + 1}</td><td>{row.teamName}</td><td>{row.won}-{row.lost}</td><td>{row.played ? Math.round((row.won / row.played) * 100) + "%" : "—"}</td><td>{row.gamesWon - row.gamesLost > 0 ? "+" : ""}{row.gamesWon - row.gamesLost}</td><td>{row.smallPointsWon - row.smallPointsLost > 0 ? "+" : ""}{row.smallPointsWon - row.smallPointsLost}</td></tr>)}</tbody>
+                  </table>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
         <BracketGeneratorForm tournamentId={id} teams={teamsData} courts={bracketCourts} />
         <TournamentBracketTree
           matches={bracketMatches}
@@ -640,8 +671,7 @@ let displayMatchIds: string[] = [];
       <div className="workspace-section-heading">
         <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
       </div>
-      {sectionKey === "players" && <AddPlayerForm tournamentId={id} />}
-      {sectionKey === "teams" && <AddTeamForm tournamentId={id} players={teamPlayerOptions} />}
+      {sectionKey === "teams" && <><OopScheduleImportForm tournamentId={id} /><AddTeamForm tournamentId={id} /></>}
       {sectionKey === "courts" && (
         <AddCourtForm
           tournamentId={id}
@@ -669,13 +699,6 @@ let displayMatchIds: string[] = [];
               <b>{recordTitle(sectionKey, row)}</b>
               <div className="record-actions">
                 <span>{recordDetail(sectionKey, row)}</span>
-                {sectionKey === "players" && row.id && (
-                  <form action={deletePlayerAction}>
-                    <input type="hidden" name="tournament_id" value={id} />
-                    <input type="hidden" name="player_id" value={String(row.id)} />
-                    <button type="submit" className="mini-danger-btn">Hapus</button>
-                  </form>
-                )}
                 {sectionKey === "teams" && row.id && (
                   <form action={deleteTeamAction}>
                     <input type="hidden" name="tournament_id" value={id} />
@@ -724,7 +747,6 @@ let displayMatchIds: string[] = [];
 }
 
 function recordTitle(section: SectionKey, row: Row) {
-  if (section === "players") return String(row.full_name ?? "Player");
   if (section === "teams") return String(row.team_name ?? "Team");
   if (section === "courts") return String(row.court_name ?? `Court ${row.court_number ?? ""}`);
   if (section === "referees") return String(row.full_name ?? `Referee · ${String(row.user_id ?? "").slice(0, 8)}…`);
@@ -745,20 +767,17 @@ function formatMatchCategoryTitle(matchNumber: number | null | undefined, catego
 }
 
 function recordDetail(section: SectionKey, row: Row) {
-  if (section === "players") return "Registered player";
   if (section === "teams") {
     const labels: Record<string, string> = {
-      men_open: "Men's Open",
-      women_open: "Women's Open",
-      mixed_open: "Mixed Open",
-      men_35_plus: "Men's 35+",
-      women_35_plus: "Women's 35+",
-      mixed_35_plus: "Mixed 35+",
+      lower_bronze_mens: "Lower Bronze Men's",
+      lower_bronze_womens: "Lower Bronze Women's",
+      mixta_mens: "Mixta Men's",
+      mixta_womens: "Mixta Women's",
     };
     const category = String(row.category ?? "");
     const categoryText = labels[category] ?? (category || "Category not set");
-    const formatText = row.player_a_id && !row.player_b_id ? "Solo" : "Team";
-    return `${categoryText} · ${formatText}`;
+    const playersText = row.player_names ? ` · ${String(row.player_names)}` : "";
+    return `${categoryText} · Grup ${String(row.group_name ?? "belum ditentukan")}${playersText}`;
   }
   if (section === "courts") return `${row.is_active ? "Active" : "Inactive"} · Referee ${row.assigned_referee ? "assigned" : "unassigned"}`;
   if (section === "referees") return "Assigned to this tournament";

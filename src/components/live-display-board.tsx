@@ -104,11 +104,12 @@ export function LiveDisplayBoard({
 
   useEffect(() => {
     if (!autoRefresh) return;
-    let realtimeConnected = false;
     const refresh = () => {
       void fetchLatest(payload.selectedTournamentId);
     };
-    const timer = setInterval(() => { if (!realtimeConnected) refresh(); }, 8000);
+    // Broadcast is the immediate path. Keep a short visible-tab poll as a
+    // recovery path for demo mode, sleeping tabs, or missed Realtime messages.
+    const timer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 3000);
     const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
     document.addEventListener("visibilitychange", onVisible);
 
@@ -129,15 +130,13 @@ export function LiveDisplayBoard({
       try {
         const supabase = createClient();
         const tournamentId = payload.selectedTournamentId;
-        const realtime = supabase.channel(`videotron:${tournamentId}`)
-          .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${tournamentId}` }, refresh)
-          .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${tournamentId}` }, refresh)
-          .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh)
-          .on("postgres_changes", { event: "*", schema: "public", table: "event_branding", filter: `tournament_id=eq.${tournamentId}` }, refresh)
-          .on("postgres_changes", { event: "*", schema: "public", table: "tournaments", filter: `id=eq.${tournamentId}` }, refresh)
+        const realtime = supabase.channel(`tournament:${tournamentId}`)
+          .on("broadcast", { event: "changed" }, (message) => {
+            const body = message.payload as { tournament_id?: string } | undefined;
+            if (!body?.tournament_id || body.tournament_id === tournamentId) refresh();
+          })
           .subscribe((status) => {
-            realtimeConnected = status === "SUBSCRIBED";
-            if (realtimeConnected) refresh();
+            if (status === "SUBSCRIBED") refresh();
           });
         removeRealtime = () => { void supabase.removeChannel(realtime); };
       } catch {
@@ -237,7 +236,7 @@ export function LiveDisplayBoard({
             className={`secondary-button ${autoRefresh ? "active-toggle" : ""}`}
             onClick={() => setAutoRefresh((v) => !v)}
           >
-            {autoRefresh ? "● Realtime Sync (1.5s)" : "Sync OFF"}
+            {autoRefresh ? "● Realtime Sync" : "Sync OFF"}
           </button>
           <button
             type="button"

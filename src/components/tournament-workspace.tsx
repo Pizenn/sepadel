@@ -5,7 +5,6 @@ import { TournamentWorkspaceTabs } from "@/components/tournament-workspace-tabs"
 
 const sections = [
   ["overview", "Overview"],
-  ["players", "Players"],
   ["teams", "Teams"],
   ["matches", "Matches"],
   ["courts", "Courts"],
