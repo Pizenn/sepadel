@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, useState, useTransition } from "react";
+import { type FormEvent, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { updateGroupStageResultAction } from "@/app/actions/matches";
 import type { MatchScoreState, StandingRow } from "@/lib/padel/scoring";
@@ -115,12 +115,38 @@ export function GroupStageStandings({
   groups: GroupStageStandingGroup[];
   canEdit: boolean;
 }) {
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [groupFilter, setGroupFilter] = useState("all");
+  const categories = useMemo(() => [...new Set(groups.map((group) => group.category))].sort(), [groups]);
+  const availableGroups = useMemo(() => [...new Set(groups
+    .filter((group) => categoryFilter === "all" || group.category === categoryFilter)
+    .map((group) => group.groupName))].sort(), [categoryFilter, groups]);
+  const visibleGroups = groups.filter((group) => (categoryFilter === "all" || group.category === categoryFilter)
+    && (groupFilter === "all" || group.groupName === groupFilter));
+
   return (
     <section className="group-standings-section">
       <h3>Klasemen Group Stage</h3>
       <p>Urutan mengikuti persentase kemenangan, head-to-head untuk dua peserta seri, lalu selisih game dan poin kecil.</p>
+      <div className="group-standings-filters">
+        <label>
+          <span>Kategori</span>
+          <select value={categoryFilter} onChange={(event) => { setCategoryFilter(event.target.value); setGroupFilter("all"); }}>
+            <option value="all">Semua kategori</option>
+            {categories.map((category) => <option key={category} value={category}>{categoryLabels[category] ?? (category === "__uncategorized__" ? "Tanpa kategori" : category)}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Grup</span>
+          <select value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)}>
+            <option value="all">Semua grup</option>
+            {availableGroups.map((groupName) => <option key={groupName} value={groupName}>Grup {groupName}</option>)}
+          </select>
+        </label>
+        <small>{visibleGroups.length} grup ditampilkan</small>
+      </div>
       <div className="group-standings-grid">
-        {groups.map((group) => (
+        {visibleGroups.map((group) => (
           <article className="group-standings-card" key={`${group.category}:${group.groupName}`}>
             <header><b>{categoryLabels[group.category] ?? group.category} · Grup {group.groupName}</b></header>
             <table><thead><tr><th>#</th><th>Tim</th><th>W-L</th><th>Win %</th><th>Game ±</th><th>Poin ±</th></tr></thead>
@@ -133,6 +159,7 @@ export function GroupStageStandings({
           </article>
         ))}
       </div>
+      {visibleGroups.length === 0 && <p className="group-standings-empty">Tidak ada data grup untuk filter ini.</p>}
     </section>
   );
 }
