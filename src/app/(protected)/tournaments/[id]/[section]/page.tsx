@@ -6,7 +6,6 @@ import { getTournamentAccess } from "@/lib/auth/tournaments";
 import { getDemoStore } from "@/lib/demo/store";
 import { calculateStandings, createInitialScoreState, normalizeScoreState, type MatchScoreState } from "@/lib/padel/scoring";
 import { buildBracketNodeMatches } from "@/lib/padel/bracket";
-import { categoryLabel as getCategoryLabel } from "@/lib/padel/categories";
 import { readLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
 import { TournamentBracketTree } from "@/components/tournament-bracket-tree";
 import { BracketGeneratorForm } from "@/components/bracket-generator-form";
@@ -26,6 +25,7 @@ import {
 import { MatchScoringConsole, type ScoringMatchItem } from "@/components/match-scoring-console";
 import { OopScheduleImportForm } from "@/components/oop-schedule-import-form";
 import { OopScheduleGeneratorForm } from "@/components/oop-schedule-generator-form";
+import { GroupStageStandings, type GroupStageStandingGroup } from "@/components/group-stage-standings";
 
 export const instant = false;
 
@@ -262,6 +262,32 @@ let displayMatchIds: string[] = [];
       }));
       const bracketMatches = buildBracketNodeMatches(tournamentMatches, courtMap, refereeByCourt);
     const standings = calculateStandings(tournamentTeams, tournamentMatches);
+    const demoGroupStandings: GroupStageStandingGroup[] = [...new Set(tournamentTeams.filter((team) => team.group_name).map((team) => `${team.category ?? "__uncategorized__"}|${team.group_name}`))]
+      .sort()
+      .map((key) => {
+        const [category, groupName] = key.split("|");
+        const groupTeams = tournamentTeams.filter((team) => (team.category ?? "__uncategorized__") === category && team.group_name === groupName);
+        const groupMatches = tournamentMatches.filter((match) => match.stage === "group" && match.group_name === groupName && (match.category ?? "__uncategorized__") === category);
+        return {
+          category,
+          groupName,
+          standings: calculateStandings(groupTeams, groupMatches.map((match) => ({
+            status: match.status,
+            team_a_name: match.team_a_name,
+            team_b_name: match.team_b_name,
+            winner_team: match.winner_team,
+            score: match.score,
+          }))),
+          matches: groupMatches.map((match) => ({
+            id: match.id,
+            matchNumber: match.match_number,
+            status: match.status,
+            teamA: match.team_a_name,
+            teamB: match.team_b_name,
+            score: match.score,
+          })),
+        };
+      });
 
     return (
       <>
@@ -279,6 +305,8 @@ let displayMatchIds: string[] = [];
             referee_name: store.refereeAccounts.find((referee) => referee.id === court.assigned_referee)?.full_name ?? "Wasit",
           }))}
         />
+
+        {demoGroupStandings.length > 0 && <GroupStageStandings tournamentId={id} groups={demoGroupStandings} canEdit={profile.role !== "referee"} />}
 
         <TournamentBracketTree
           matches={bracketMatches}
@@ -584,7 +612,7 @@ let displayMatchIds: string[] = [];
       };
     }), new Map((courtsRes.data ?? []).map((court) => [String(court.id), String(court.court_name ?? `Court ${court.court_number}`)])));
     const groupCategories = [...new Set(teamsData.filter((team) => team.group_name).map((team) => team.category ?? "__uncategorized__"))];
-    const groupStandings = groupCategories.flatMap((category) => {
+    const groupStandings: GroupStageStandingGroup[] = groupCategories.flatMap((category) => {
       const categoryTeams = teamsData.filter((team) => (team.category ?? "__uncategorized__") === category && team.group_name);
       const groups = [...new Set(categoryTeams.map((team) => team.group_name!))].sort();
       return groups.map((groupName) => {
@@ -604,7 +632,23 @@ let displayMatchIds: string[] = [];
             score: match.score_state ? normalizeScoreState(match.score_state) : null,
           };
         }));
-        return { category, groupName, standings };
+        return {
+          category,
+          groupName,
+          standings,
+          matches: groupMatches.map((match) => {
+            const teamA = oneTeam(match.team_a_row);
+            const teamB = oneTeam(match.team_b_row);
+            return {
+              id: match.id,
+              matchNumber: match.match_number,
+              status: match.status,
+              teamA: teamA?.team_name ?? "Tim A belum ditentukan",
+              teamB: teamB?.team_name ?? "Tim B belum ditentukan",
+              score: match.score_state ? normalizeScoreState(match.score_state) : null,
+            };
+          }),
+        };
       });
     });
     const completedMatches = matchesData.filter((m) => m.status === "completed" && m.winner_team);
@@ -613,22 +657,7 @@ let displayMatchIds: string[] = [];
         <div className="workspace-section-heading">
           <div><span className="section-overline">STANDINGS & BRACKET</span><h2>{title}</h2><p>{description}</p></div>
         </div>
-        {groupStandings.length > 0 && (
-          <section className="group-standings-section">
-            <h3>Klasemen Group Stage</h3>
-            <p>Urutan mengikuti persentase kemenangan, head-to-head untuk dua peserta seri, lalu selisih game dan poin kecil.</p>
-            <div className="group-standings-grid">
-              {groupStandings.map((group) => (
-                <article className="group-standings-card" key={group.category + ":" + group.groupName}>
-                  <header><b>{group.category === "__uncategorized__" ? "Tanpa kategori" : getCategoryLabel(group.category)} · Grup {group.groupName}</b></header>
-                  <table><thead><tr><th>#</th><th>Tim</th><th>W-L</th><th>Win %</th><th>Game ±</th><th>Poin ±</th></tr></thead>
-                    <tbody>{group.standings.map((row, index) => <tr key={row.teamId}><td>{index + 1}</td><td>{row.teamName}</td><td>{row.won}-{row.lost}</td><td>{row.played ? Math.round((row.won / row.played) * 100) + "%" : "—"}</td><td>{row.gamesWon - row.gamesLost > 0 ? "+" : ""}{row.gamesWon - row.gamesLost}</td><td>{row.smallPointsWon - row.smallPointsLost > 0 ? "+" : ""}{row.smallPointsWon - row.smallPointsLost}</td></tr>)}</tbody>
-                  </table>
-                </article>
-              ))}
-            </div>
-          </section>
-        )}
+        {groupStandings.length > 0 && <GroupStageStandings tournamentId={id} groups={groupStandings} canEdit={profile.role !== "referee"} />}
         <BracketGeneratorForm tournamentId={id} teams={teamsData} courts={bracketCourts} />
         <TournamentBracketTree
           matches={bracketMatches}

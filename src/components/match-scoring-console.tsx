@@ -14,6 +14,7 @@ export type ScoringMatchItem = {
   tournament_name?: string;
   round_name: string | null;
   match_number: number | null;
+  stage?: string | null;
   status: string;
   court_id: string | null;
   court_label: string;

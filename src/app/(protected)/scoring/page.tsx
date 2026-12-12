@@ -81,6 +81,7 @@ export default async function ScoringPage() {
         tournament_name: tMap.get(m.tournament_id),
         round_name: m.round_name,
         match_number: m.match_number,
+        stage: m.stage ?? null,
         status: m.status,
         court_id: m.court_id,
         court_label: (m.court_id && courtMap.get(m.court_id)) || "Belum ada court",
@@ -112,7 +113,7 @@ export default async function ScoringPage() {
         .order("court_number", { ascending: true }),
       supabase
         .from("matches")
-        .select("id, tournament_id, round_name, match_number, status, court_id, assigned_referee_id, court_order, group_name, referee_id_at_start, referee_name_at_start, winner_team, scheduled_at, score_state, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, bracket_round_index, team_a:teams!matches_team_a_fkey(team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(team_name, category, player_a_id, player_b_id)")
+        .select("id, tournament_id, round_name, match_number, stage, status, court_id, assigned_referee_id, court_order, group_name, referee_id_at_start, referee_name_at_start, winner_team, scheduled_at, score_state, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, bracket_round_index, team_a:teams!matches_team_a_fkey(team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(team_name, category, player_a_id, player_b_id)")
         .not("team_a", "is", null)
         .not("team_b", "is", null)
         .neq("status", "cancelled")
@@ -143,7 +144,7 @@ export default async function ScoringPage() {
     }));
     const assignedCourtIds = new Set(myCourts.map((c) => c.id));
     const rawMatches = (mData ?? []) as {
-      id: string; tournament_id: string; round_name: string | null; match_number: number | null; status: string; court_id: string | null;
+      id: string; tournament_id: string; round_name: string | null; match_number: number | null; stage: string | null; status: string; court_id: string | null;
       assigned_referee_id: string | null; court_order: number; referee_id_at_start: string | null; referee_name_at_start: string | null;
       group_name: string | null;
       winner_team: string | null; scheduled_at: string | null; score_state: MatchScoreState | null; scoring_mode: "golden_point" | "advantage";
@@ -191,6 +192,7 @@ export default async function ScoringPage() {
         tournament_name: tMap.get(String(m.tournament_id)),
         round_name: m.round_name ? String(m.round_name) : null,
         match_number: m.match_number ? Number(m.match_number) : null,
+        stage: m.stage,
         status: String(m.status ?? "scheduled"),
         court_id: m.court_id ? String(m.court_id) : null,
         court_label: (m.court_id && cMap.get(String(m.court_id))) || "Belum ada court",

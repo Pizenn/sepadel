@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireActiveSession } from "@/lib/auth/authorization";
-import { isTournamentId } from "@/lib/auth/tournaments";
+import { getTournamentAccess, isTournamentId } from "@/lib/auth/tournaments";
 import { createClient } from "@/lib/supabase/server";
 import { addDemoAuditLog, getDemoStore } from "@/lib/demo/store";
 import { readLiveDisplayMatchIds, withLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
@@ -27,6 +27,13 @@ function canScoreRole(role: string) {
 
 function canScheduleRole(role: string) {
   return ["super_admin", "operator", "tournament_operator"].includes(role);
+}
+
+function isUnplayedScore(score: ReturnType<typeof normalizeScoreState>) {
+  return score.winner === null && score.sets.length === 0
+    && score.currentSetGames.a === 0 && score.currentSetGames.b === 0
+    && score.currentGamePoints.a === 0 && score.currentGamePoints.b === 0
+    && score.pointHistory.length === 0;
 }
 
 export async function createMatchAction(
@@ -230,6 +237,21 @@ export async function updateMatchScoreAction(formData: FormData) {
     const match = store.matches.find((m) => m.id === matchId && m.tournament_id === tournamentId);
     if (!match) return;
     if (op === "start_live" && profile.role !== "referee") return;
+    if (op === "skip_group_match") {
+      if (match.stage !== "group" || !["scheduled", "live", "paused"].includes(match.status) || !isUnplayedScore(match.score)) return;
+      const assignedReferee = match.assigned_referee_id ?? store.courts.find((court) => court.id === match.court_id)?.assigned_referee ?? null;
+      if (profile.role === "referee" && assignedReferee !== profile.id) return;
+      match.score = { ...match.score, manualSkipped: true };
+      match.status = "cancelled";
+      match.timing = { ...match.timing, startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null };
+      addDemoAuditLog(tournamentId, profile.role, "GROUP_MATCH_SKIPPED", `Group Stage Match ${match.match_number} dilewati tanpa skor.`);
+      revalidatePath(`/tournaments/${tournamentId}/matches`);
+      revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
+      revalidatePath("/scoring");
+      revalidatePath("/live-display");
+      revalidatePath("/dashboard");
+      return;
+    }
     if (op === "set_initial_serve" && (profile.role !== "referee" || match.status !== "scheduled")) return;
 
     if (op === "start_live") {
@@ -404,7 +426,7 @@ export async function updateMatchScoreAction(formData: FormData) {
 
   const supabase = await createClient();
   const { data: match, error: readError } = await supabase.from("matches")
-    .select("id, match_number, round_name, category, bracket_category, status, court_id, assigned_referee_id, score_state, state_version, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, timer_paused_at, next_match_id, next_match_side, team_a:teams!matches_team_a_fkey(id, team_name), team_b:teams!matches_team_b_fkey(id, team_name)")
+    .select("id, match_number, round_name, category, bracket_category, stage, status, court_id, assigned_referee_id, score_state, state_version, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, timer_paused_at, next_match_id, next_match_side, team_a:teams!matches_team_a_fkey(id, team_name), team_b:teams!matches_team_b_fkey(id, team_name)")
     .eq("id", matchId).eq("tournament_id", tournamentId).maybeSingle();
   if (readError || !match) return;
   if (profile.role === "referee" && !["scheduled", "live", "paused"].includes(match.status) && !(op === "undo" && match.status === "completed")) return;
@@ -443,6 +465,28 @@ export async function updateMatchScoreAction(formData: FormData) {
 
   const matchRules = getCategoryScoringRules(match.category ?? match.bracket_category, matchStageFromRound(match.round_name));
   const score = normalizeScoreState(match.score_state, matchRules);
+  if (op === "skip_group_match") {
+    if (match.stage !== "group" || !["scheduled", "live", "paused"].includes(match.status) || !isUnplayedScore(score)) return;
+    const { data: skipped, error } = await supabase.from("matches").update({
+      status: "cancelled",
+      score_state: { ...score, manualSkipped: true },
+      started_at: null,
+      finished_at: null,
+      timer_accumulated_ms: 0,
+      timer_paused_at: null,
+      state_version: Number(match.state_version ?? 0) + 1,
+    }).eq("id", matchId).eq("tournament_id", tournamentId).eq("state_version", match.state_version).select("id").maybeSingle();
+    if (error || !skipped) {
+      if (error) console.error("Skip group stage match failed:", error.code, error.message);
+      return;
+    }
+    revalidatePath(`/tournaments/${tournamentId}/matches`);
+    revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
+    revalidatePath("/scoring");
+    revalidatePath("/live-display");
+    revalidatePath("/dashboard");
+    return;
+  }
   if (op === "start_live" && !score.firstServeConfirmed) return;
   if (score.winner && op !== "undo") return;
   if (op === "undo" && score.winner && match.next_match_id) {
@@ -561,6 +605,153 @@ export async function updateMatchScoreAction(formData: FormData) {
   revalidatePath("/scoring");
   revalidatePath("/live-display");
   revalidatePath("/dashboard");
+}
+
+export type GroupStageResultEdit = { ok: boolean; message: string };
+
+function parseManualGroupResult(formData: FormData, currentScore: ReturnType<typeof normalizeScoreState>) {
+  const requiredSetWins = currentScore.setsToWin === 1 ? 1 : 2;
+  const maxSets = requiredSetWins * 2 - 1;
+  const sets: { a: number; b: number }[] = [];
+  let winsA = 0;
+  let winsB = 0;
+
+  for (let index = 1; index <= maxSets; index += 1) {
+    const rawA = String(formData.get(`set_${index}_a`) ?? "").trim();
+    const rawB = String(formData.get(`set_${index}_b`) ?? "").trim();
+    if (!rawA && !rawB) continue;
+    if (!rawA || !rawB) return { error: `Lengkapi skor kedua tim untuk Set ${index}.` };
+    const a = Number(rawA);
+    const b = Number(rawB);
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0 || a > 99 || b > 99 || a === b) {
+      return { error: `Skor Set ${index} harus berupa bilangan 0–99 dan tidak boleh seri.` };
+    }
+    if (winsA === requiredSetWins || winsB === requiredSetWins) return { error: "Hapus set yang tercatat setelah pertandingan seharusnya selesai." };
+    sets.push({ a, b });
+    if (a > b) winsA += 1;
+    else winsB += 1;
+  }
+
+  if (winsA !== requiredSetWins && winsB !== requiredSetWins) {
+    return { error: `Masukkan hasil lengkap sampai salah satu tim menang ${requiredSetWins} set.` };
+  }
+
+  const pointsA = Number(String(formData.get("manual_points_a") ?? "0"));
+  const pointsB = Number(String(formData.get("manual_points_b") ?? "0"));
+  if (!Number.isInteger(pointsA) || !Number.isInteger(pointsB) || pointsA < 0 || pointsB < 0 || pointsA > 999 || pointsB > 999) {
+    return { error: "Poin kecil harus bilangan bulat antara 0–999." };
+  }
+
+  const winner = winsA > winsB ? "A" as const : "B" as const;
+  return {
+    score: {
+      ...currentScore,
+      sets,
+      currentSetGames: { a: 0, b: 0 },
+      currentGamePoints: { a: 0, b: 0 },
+      isTieBreak: false,
+      isMatchTieBreak: false,
+      winner,
+      winReason: "normal" as const,
+      pointHistory: [],
+      history: [],
+      pointHistoryLength: 0,
+      manualSkipped: false,
+      manualPoints: { a: pointsA, b: pointsB },
+    },
+  };
+}
+
+export async function updateGroupStageResultAction(formData: FormData): Promise<GroupStageResultEdit> {
+  const { profile, isDemo } = await requireActiveSession();
+  if (!canScheduleRole(profile.role)) return { ok: false, message: "Hanya operator turnamen yang dapat mengoreksi hasil group stage." };
+
+  const tournamentId = String(formData.get("tournament_id") ?? "");
+  const matchId = String(formData.get("match_id") ?? "");
+  if (!isTournamentId(tournamentId) || !matchId) return { ok: false, message: "Pertandingan tidak valid." };
+  const access = await getTournamentAccess(tournamentId);
+  if (access.profile.id !== profile.id) return { ok: false, message: "Anda tidak memiliki akses ke turnamen ini." };
+
+  if (isDemo) {
+    const store = getDemoStore();
+    if (profile.role !== "super_admin" && !store.tournamentUsers.some((member) =>
+      member.tournament_id === tournamentId && member.user_id === profile.id && member.role === profile.role)) {
+      return { ok: false, message: "Anda tidak memiliki akses ke turnamen ini." };
+    }
+    const match = store.matches.find((item) => item.id === matchId && item.tournament_id === tournamentId);
+    if (!match || match.stage !== "group" || (match.status === "cancelled" && !match.score.manualSkipped) || !match.team_a_name || !match.team_b_name) {
+      return { ok: false, message: "Hanya hasil pertandingan group stage yang memiliki dua tim dapat dikoreksi." };
+    }
+    const result = parseManualGroupResult(formData, match.score);
+    if ("error" in result) return { ok: false, message: result.error };
+    match.score = result.score;
+    match.winner_team = result.score.winner === "A" ? match.team_a_name : match.team_b_name;
+    match.status = "completed";
+    const now = Date.now();
+    if (match.timing.isRunning && match.timing.startedAtMs !== null) {
+      match.timing.accumulatedMs += Math.max(0, now - match.timing.startedAtMs);
+    }
+    match.timing.startedAtMs = null;
+    match.timing.isRunning = false;
+    match.timing.endedAtMs = now;
+    addDemoAuditLog(tournamentId, profile.role, "GROUP_RESULT_CORRECTED", `Hasil Group Stage Match ${match.match_number} dikoreksi manual.`);
+    const hasKnockout = store.matches.some((other) => other.tournament_id === tournamentId
+      && other.category === match.category && other.stage !== "group" && other.stage !== undefined && other.status !== "cancelled");
+    revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
+    revalidatePath(`/tournaments/${tournamentId}/matches`);
+    revalidatePath("/scoring");
+    revalidatePath("/live-display");
+    return { ok: true, message: hasKnockout
+      ? "Hasil diperbarui dan klasemen dihitung ulang. Bracket knockout yang sudah dibuat belum ikut di-seed ulang."
+      : "Hasil diperbarui dan klasemen grup dihitung ulang." };
+  }
+
+  const supabase = await createClient();
+  const { data: match, error } = await supabase.from("matches")
+    .select("id, status, stage, category, bracket_category, group_name, score_state, state_version, started_at, timer_accumulated_ms, team_a_row:teams!matches_team_a_fkey(team_name), team_b_row:teams!matches_team_b_fkey(team_name)")
+    .eq("id", matchId).eq("tournament_id", tournamentId).maybeSingle();
+  if (error || !match || match.stage !== "group") {
+    return { ok: false, message: "Pertandingan group stage tidak dapat dimuat untuk dikoreksi." };
+  }
+  const currentScore = normalizeScoreState(match.score_state, getCategoryScoringRules(match.category, "group"));
+  if (match.status === "cancelled" && !currentScore.manualSkipped) {
+    return { ok: false, message: "Pertandingan yang dibatalkan tidak dapat dikoreksi melalui standings." };
+  }
+  const oneTeam = (value: unknown) => Array.isArray(value) ? value[0] as { team_name?: string } | undefined : value as { team_name?: string } | null;
+  const teamAName = oneTeam(match.team_a_row)?.team_name;
+  const teamBName = oneTeam(match.team_b_row)?.team_name;
+  if (!teamAName || !teamBName) return { ok: false, message: "Pertandingan harus memiliki dua tim sebelum hasil dikoreksi." };
+
+  const result = parseManualGroupResult(formData, currentScore);
+  if ("error" in result) return { ok: false, message: result.error };
+  const finishedAt = new Date().toISOString();
+  const elapsedSinceStart = match.started_at ? Math.max(0, Date.parse(finishedAt) - Date.parse(match.started_at)) : 0;
+  const { data: updated, error: updateError } = await supabase.from("matches").update({
+    score_state: result.score,
+    winner_team: result.score.winner === "A" ? teamAName : teamBName,
+    status: "completed",
+    finished_at: finishedAt,
+    timer_accumulated_ms: Number(match.timer_accumulated_ms ?? 0) + (match.status === "live" ? elapsedSinceStart : 0),
+    timer_paused_at: null,
+    started_at: null,
+    state_version: Number(match.state_version ?? 0) + 1,
+  }).eq("id", matchId).eq("tournament_id", tournamentId).eq("state_version", match.state_version).select("id").maybeSingle();
+  if (updateError || !updated) return { ok: false, message: "Skor tidak tersimpan. Data pertandingan mungkin berubah; muat ulang lalu coba lagi." };
+
+  const { data: bracketRows } = await supabase.from("matches")
+    .select("stage, category, bracket_category, status")
+    .eq("tournament_id", tournamentId)
+    .neq("stage", "group");
+  const hasKnockout = (bracketRows ?? []).some((row) => row.status !== "cancelled"
+    && (row.category === match.category || row.bracket_category === match.category));
+
+  revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
+  revalidatePath(`/tournaments/${tournamentId}/matches`);
+  revalidatePath("/scoring");
+  revalidatePath("/live-display");
+  return { ok: true, message: hasKnockout
+    ? "Hasil diperbarui dan klasemen dihitung ulang. Bracket knockout yang sudah dibuat belum ikut di-seed ulang."
+    : "Hasil diperbarui dan klasemen grup dihitung ulang." };
 }
 
 export async function setLiveDisplayMatchesAction(formData: FormData) {

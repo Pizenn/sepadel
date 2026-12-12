@@ -132,6 +132,11 @@ export function ProRefereeConsole({
       : activeDisplayMatch ?? preferredRefereeMatch(matches.filter((match) => ["scheduled", "live", "paused"].includes(match.status))))
     ?? selectedMatch
     ?? null;
+  const canSkipZeroZeroGroupMatch = Boolean(activeMatch?.stage === "group" && activeMatch.score
+    && activeMatch.score.sets.length === 0
+    && activeMatch.score.currentSetGames.a === 0 && activeMatch.score.currentSetGames.b === 0
+    && activeMatch.score.currentGamePoints.a === 0 && activeMatch.score.currentGamePoints.b === 0
+    && (activeMatch.score.pointHistory?.length ?? 0) === 0 && !activeMatch.score.winner);
 
   function sendOp(op: string, extra?: Record<string, string>) {
     if (!activeMatch) return;
@@ -255,6 +260,9 @@ export function ProRefereeConsole({
                 <button type="button" className="primary-button" disabled={pending || !score.firstServeConfirmed} onClick={() => sendOp("start_live")}>
                   ▶ Mulai Pertandingan & Timer
                 </button>
+                {canSkipZeroZeroGroupMatch && <button type="button" className="pro-skip-match-btn" disabled={pending} onClick={() => {
+                  if (window.confirm(`Lewati Match #${activeMatch.match_number ?? "—"} tanpa skor? Hasilnya bisa dilengkapi nanti di Standings / Bracket.`)) sendOp("skip_group_match");
+                }}>Lewati match 0–0</button>}
               </div>
             </div>
           )}
@@ -355,6 +363,9 @@ export function ProRefereeConsole({
           )}
 
           {(activeMatch.status === "live" || activeMatch.status === "paused") && <div className="pro-umpire-actions">
+            {canSkipZeroZeroGroupMatch && <button type="button" className="pro-skip-match-btn" disabled={pending} onClick={() => {
+              if (window.confirm(`Lewati Match #${activeMatch.match_number ?? "—"} tanpa skor? Hasilnya bisa dilengkapi nanti di Standings / Bracket.`)) sendOp("skip_group_match");
+            }}>Lewati match 0–0</button>}
             <button
               type="button"
               className="secondary-button"

@@ -33,6 +33,8 @@ export type PointHistoryEntry = {
 
 export type MatchScoreState = MatchScoreSnapshot & {
   firstServeConfirmed: boolean;
+  manualSkipped?: boolean;
+  manualPoints?: { a: number; b: number } | null;
   scoringMode: ScoringMode;
   setsToWin: 1 | 2;
   targetGames: number;
@@ -94,6 +96,11 @@ export function normalizeScoreState(value: unknown, rules?: Parameters<typeof cr
     currentSetGames: saved.currentSetGames && typeof saved.currentSetGames === "object" ? saved.currentSetGames : defaults.currentSetGames,
     currentGamePoints: saved.currentGamePoints && typeof saved.currentGamePoints === "object" ? saved.currentGamePoints : defaults.currentGamePoints,
     firstServeConfirmed: saved.firstServeConfirmed === true,
+    manualSkipped: saved.manualSkipped === true,
+    manualPoints: saved.manualPoints && Number.isInteger(saved.manualPoints.a) && Number.isInteger(saved.manualPoints.b)
+      && saved.manualPoints.a >= 0 && saved.manualPoints.b >= 0
+      ? { a: saved.manualPoints.a, b: saved.manualPoints.b }
+      : null,
     history: Array.isArray(saved.history) ? saved.history : [],
     pointHistory: Array.isArray(saved.pointHistory) ? saved.pointHistory : [],
     scoringMode: hasPersistedRuleSet ? (saved.scoringMode === "advantage" ? "advantage" : "golden_point") : rules?.scoringMode ?? defaults.scoringMode,
@@ -497,14 +504,25 @@ export function calculateStandings(
           else if (s.a > s.b) teamB.setsLost += 1;
         }
       }
-      for (const point of match.score.pointHistory ?? []) {
+      if (match.score.manualPoints) {
         if (teamA) {
-          if (point.pointWinner === "A") teamA.smallPointsWon += 1;
-          else teamA.smallPointsLost += 1;
+          teamA.smallPointsWon += match.score.manualPoints.a;
+          teamA.smallPointsLost += match.score.manualPoints.b;
         }
         if (teamB) {
-          if (point.pointWinner === "B") teamB.smallPointsWon += 1;
-          else teamB.smallPointsLost += 1;
+          teamB.smallPointsWon += match.score.manualPoints.b;
+          teamB.smallPointsLost += match.score.manualPoints.a;
+        }
+      } else {
+        for (const point of match.score.pointHistory ?? []) {
+          if (teamA) {
+            if (point.pointWinner === "A") teamA.smallPointsWon += 1;
+            else teamA.smallPointsLost += 1;
+          }
+          if (teamB) {
+            if (point.pointWinner === "B") teamB.smallPointsWon += 1;
+            else teamB.smallPointsLost += 1;
+          }
         }
       }
     }
