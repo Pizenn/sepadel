@@ -130,7 +130,7 @@ export function renderEventDisplayCanvas(
       else if (element.type === "sponsor-placeholder") text = config.sponsors.length ? "" : "OFFICIAL PARTNER";
       else if (element.type === "court-name") text = (court?.courtName ?? `COURT ${courtNumber}`).toUpperCase();
       else if (element.type === "player-names") text = court
-        ? `${court.serving === "A" ? "● " : "  "}${compactDisplayName(court.teamA)}${court.teamB && court.teamB !== "—" ? `\n${court.serving === "B" ? "● " : "  "}${compactDisplayName(court.teamB)}` : ""}`
+        ? `${court.matchStatus === "live" && court.serving === "A" ? "● " : "  "}${compactDisplayName(court.teamA)}${court.teamB && court.teamB !== "—" ? `\n${court.matchStatus === "live" && court.serving === "B" ? "● " : "  "}${compactDisplayName(court.teamB)}` : ""}`
         : "MENUNGGU PERTANDINGAN";
       else if (element.type === "scoreboard") text = "";
       else if (element.type === "supporting-info") text = court
@@ -202,7 +202,8 @@ export function renderEventDisplayCanvas(
         context.textAlign = "left";
         const ticker = `${text}     •     `;
         const tickerWidth = Math.max(boxWidth, context.measureText(ticker).width);
-        const offset = nowMs > 0 ? (nowMs / 45) % tickerWidth : 0;
+        const speed = Number.isFinite(config.footerSpeed) ? Math.max(0, config.footerSpeed) : 22;
+        const offset = nowMs > 0 && speed > 0 ? ((nowMs / 1000) * speed) % tickerWidth : 0;
         for (let tickerX = x - offset; tickerX < x + boxWidth; tickerX += tickerWidth) context.fillText(ticker, tickerX, centerY);
       } else {
         context.fillText(text, textX, centerY, boxWidth);

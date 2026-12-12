@@ -44,6 +44,13 @@
   font-size: 12px;
 }
 
+.speedRange {
+  width: 100%;
+  margin: 0 0 5px;
+  accent-color: #c7f36b;
+  cursor: pointer;
+}
+
 .layerList {
   display: grid;
   gap: 4px;

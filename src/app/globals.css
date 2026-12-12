@@ -212,6 +212,14 @@
 .pro-start-banner{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:8px;background:#1a2417;border:1px solid #496633}
 .pro-start-banner b{display:block;font-size:12px;color:var(--lime)}
 .pro-start-banner p{margin:4px 0 0;font-size:10px;color:#abb7aa}
+.pro-first-serve-picker{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;margin:0;padding:7px;border:1px solid #344532;border-radius:7px}
+.pro-first-serve-picker legend{padding:0 5px;color:#aab8a6;font-size:9px;font-weight:800;letter-spacing:.6px}
+.pro-first-serve-picker button{max-width:min(34vw,300px);min-height:34px;overflow:hidden;padding:6px 9px;border:1px solid #354333;border-radius:5px;background:#111713;color:#dae4d7;font-size:10px;font-weight:700;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.pro-first-serve-picker button.selected{border-color:var(--lime);background:#26351d;color:var(--lime);box-shadow:inset 0 0 0 1px #c7f36b33}
+.pro-first-serve-picker button:disabled{opacity:.6;cursor:wait}
+.pro-start-actions{display:grid;justify-items:end;gap:5px}
+.pro-start-actions small{color:#d3c18c;font-size:9px}
+.pro-start-actions button:disabled{opacity:.55;cursor:not-allowed}
 .pro-court-duel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .pro-team-panel{padding:18px;border-radius:10px;border:1px solid #29332a;background:#0d110f;display:grid;gap:14px;transition:border-color .15s,box-shadow .15s}
 .pro-team-panel.is-serving{border-color:#5f813f;box-shadow:0 0 26px #c7f36b12}

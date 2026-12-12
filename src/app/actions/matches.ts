@@ -230,6 +230,7 @@ export async function updateMatchScoreAction(formData: FormData) {
     const match = store.matches.find((m) => m.id === matchId && m.tournament_id === tournamentId);
     if (!match) return;
     if (op === "start_live" && profile.role !== "referee") return;
+    if (op === "set_initial_serve" && (profile.role !== "referee" || match.status !== "scheduled")) return;
 
     if (op === "start_live") {
       const hasParticipants = [match.team_a_name, match.team_b_name].every((name) => name && name !== "BYE" && name !== "Menunggu peserta" && !name.startsWith("Winner Match #"));
@@ -238,7 +239,7 @@ export async function updateMatchScoreAction(formData: FormData) {
       const refereeAlreadyLive = refereeId && store.matches.some((other) => other.id !== match.id
         && (other.status === "live" || other.status === "paused")
         && (other.assigned_referee_id ?? store.courts.find((court) => court.id === other.court_id)?.assigned_referee) === refereeId);
-      if (match.status !== "scheduled" || !match.court_id || !hasParticipants || courtAlreadyLive || refereeAlreadyLive) return;
+      if (match.status !== "scheduled" || !match.court_id || !hasParticipants || !match.score.firstServeConfirmed || courtAlreadyLive || refereeAlreadyLive) return;
     }
 
     if (profile.role === "referee") {
@@ -271,6 +272,11 @@ export async function updateMatchScoreAction(formData: FormData) {
       }
       startTimerIfNeeded();
       addDemoAuditLog(tournamentId, profile.role, "MATCH_LIVE", `Match ${match.match_number} dimulai (LIVE).`);
+    } else if (op === "set_initial_serve") {
+      const servingSide = String(formData.get("serving_side") ?? "");
+      if (servingSide !== "A" && servingSide !== "B") return;
+      match.score = { ...match.score, serving: servingSide, firstServeConfirmed: true };
+      addDemoAuditLog(tournamentId, profile.role, "MATCH_FIRST_SERVE_SET", `Servis pertama Match ${match.match_number}: Team ${servingSide}.`);
     } else if (op === "pause_timer") {
       if (match.timing.isRunning && match.timing.startedAtMs !== null) {
         match.timing = {
@@ -411,6 +417,7 @@ export async function updateMatchScoreAction(formData: FormData) {
     : { data: null };
   const effectiveRefereeId = match.assigned_referee_id ?? assignedCourt?.assigned_referee ?? null;
   if (profile.role === "referee" && effectiveRefereeId !== profile.id) return;
+  if (op === "set_initial_serve" && (profile.role !== "referee" || match.status !== "scheduled")) return;
   if (["point_a", "point_b", "toggle_serve", "walkover_a", "walkover_b", "retire_a", "retire_b", "finish_by_points"].includes(op)
     && match.status !== "live") return;
 
@@ -436,6 +443,7 @@ export async function updateMatchScoreAction(formData: FormData) {
 
   const matchRules = getCategoryScoringRules(match.category ?? match.bracket_category, matchStageFromRound(match.round_name));
   const score = normalizeScoreState(match.score_state, matchRules);
+  if (op === "start_live" && !score.firstServeConfirmed) return;
   if (score.winner && op !== "undo") return;
   if (op === "undo" && score.winner && match.next_match_id) {
     const { data: nextMatch } = await supabase.from("matches").select("status").eq("id", match.next_match_id).maybeSingle();
@@ -451,6 +459,10 @@ export async function updateMatchScoreAction(formData: FormData) {
   if (op === "start_live") {
     nextStatus = "live";
     startedAt ??= now;
+  } else if (op === "set_initial_serve") {
+    const servingSide = String(formData.get("serving_side") ?? "");
+    if ((servingSide !== "A" && servingSide !== "B") || match.status !== "scheduled" || profile.role !== "referee") return;
+    nextScore = { ...score, serving: servingSide, firstServeConfirmed: true };
   } else if (op === "point_a" || op === "point_b") {
     nextStatus = "live";
     startedAt ??= now;

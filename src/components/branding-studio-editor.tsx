@@ -83,6 +83,7 @@ export type EditorConfig = {
   eventLogo: string | null;
   headerText: string;
   footerText: string;
+  footerSpeed: number;
   layout: ScoreboardLayout;
   sponsors: SponsorAsset[];
   fonts: CustomFont[];
@@ -218,6 +219,7 @@ const BASE_CONFIG: EditorConfig = {
   eventLogo: null,
   headerText: "LIVE SCORES · MULTI-COURT TOURNAMENT",
   footerText: "",
+  footerSpeed: 22,
   layout: "grid",
   sponsors: [],
   fonts: [],
@@ -254,6 +256,7 @@ function normalizeSavedConfig(saved: Partial<EditorConfig>): EditorConfig {
     backgroundColor: usesOriginalDefaults ? BASE_CONFIG.backgroundColor : saved.backgroundColor ?? BASE_CONFIG.backgroundColor,
     sponsors,
     footerText: saved.footerText === "Four-court overview" ? "" : saved.footerText ?? BASE_CONFIG.footerText,
+    footerSpeed: Number.isFinite(saved.footerSpeed) ? Math.max(0, Math.min(180, Number(saved.footerSpeed))) : BASE_CONFIG.footerSpeed,
     fonts: saved.fonts?.map((font) => ({ ...font, status: "ready", error: null })) ?? [],
     layoutElements: [...layoutElements, ...timerElements],
     deletedLayerIds,
@@ -1382,6 +1385,8 @@ export function BrandingStudioEditor({
             <input id="header-text" className={styles.textInput} value={config.headerText} onChange={(event) => updateConfig({ headerText: event.target.value })} maxLength={70} placeholder="LIVE EVENT DISPLAY" />
             <label className={styles.fieldLabel} htmlFor="footer-text">Teks footer</label>
             <input id="footer-text" className={styles.textInput} value={config.footerText} onChange={(event) => updateConfig({ footerText: event.target.value })} maxLength={100} placeholder="Ticker otomatis dari skor pertandingan" />
+            <label className={styles.fieldLabel} htmlFor="footer-speed">Kecepatan running text · {config.footerSpeed === 0 ? "Diam" : `${config.footerSpeed} px/detik`}</label>
+            <input id="footer-speed" className={styles.speedRange} type="range" min={0} max={180} step={1} value={config.footerSpeed} onChange={(event) => updateConfig({ footerSpeed: Number(event.target.value) })} aria-label="Kecepatan running text footer" />
           </section>
 
           <section className={styles.controlGroup}>

@@ -241,14 +241,21 @@ export function ProRefereeConsole({
                   ? "Operator telah menandai pertandingan ini sebagai LIVE / Upcoming Next. Mulai dari sini untuk mengaktifkan skor dan stopwatch."
                   : "Mulai dari sini untuk mengaktifkan skor dan stopwatch; display akan langsung mengikuti secara realtime."}</p>
               </div>
-              <button
-                type="button"
-                className="primary-button"
-                disabled={pending}
-                onClick={() => sendOp("start_live")}
-              >
-                ▶ Mulai Pertandingan & Timer
-              </button>
+              <fieldset className="pro-first-serve-picker" disabled={pending}>
+                <legend>Hasil tos · servis pertama</legend>
+                <button type="button" className={score.firstServeConfirmed && score.serving === "A" ? "selected" : ""} aria-pressed={score.firstServeConfirmed && score.serving === "A"} onClick={() => sendOp("set_initial_serve", { serving_side: "A" })}>
+                  Team A · {activeMatch.team_a_name}
+                </button>
+                <button type="button" className={score.firstServeConfirmed && score.serving === "B" ? "selected" : ""} aria-pressed={score.firstServeConfirmed && score.serving === "B"} onClick={() => sendOp("set_initial_serve", { serving_side: "B" })}>
+                  Team B · {activeMatch.team_b_name}
+                </button>
+              </fieldset>
+              <div className="pro-start-actions">
+                {!score.firstServeConfirmed && <small>Pilih hasil tos sebelum pertandingan dimulai.</small>}
+                <button type="button" className="primary-button" disabled={pending || !score.firstServeConfirmed} onClick={() => sendOp("start_live")}>
+                  ▶ Mulai Pertandingan & Timer
+                </button>
+              </div>
             </div>
           )}
 
@@ -257,8 +264,8 @@ export function ProRefereeConsole({
             <div className={`pro-team-panel ${score.winner === "A" ? "is-winner" : ""} ${score.serving === "A" && !score.winner ? "is-serving" : ""}`}>
               <div className="pro-team-head">
                 <span className="pro-side-label">TEAM A</span>
-                {score.serving === "A" && !score.winner && (
-                  <span className="pro-serve-badge"><i /> SERVING</span>
+                {score.serving === "A" && !score.winner && (activeMatch.status === "live" || activeMatch.status === "paused" || score.firstServeConfirmed) && (
+                  <span className="pro-serve-badge"><i /> {activeMatch.status === "scheduled" ? "SERVE PERTAMA" : "SERVING"}</span>
                 )}
               </div>
               <h2 className="pro-team-name">{activeMatch.team_a_name}</h2>
@@ -300,8 +307,8 @@ export function ProRefereeConsole({
             <div className={`pro-team-panel ${score.winner === "B" ? "is-winner" : ""} ${score.serving === "B" && !score.winner ? "is-serving" : ""}`}>
               <div className="pro-team-head">
                 <span className="pro-side-label">TEAM B</span>
-                {score.serving === "B" && !score.winner && (
-                  <span className="pro-serve-badge"><i /> SERVING</span>
+                {score.serving === "B" && !score.winner && (activeMatch.status === "live" || activeMatch.status === "paused" || score.firstServeConfirmed) && (
+                  <span className="pro-serve-badge"><i /> {activeMatch.status === "scheduled" ? "SERVE PERTAMA" : "SERVING"}</span>
                 )}
               </div>
               <h2 className="pro-team-name">{activeMatch.team_b_name}</h2>

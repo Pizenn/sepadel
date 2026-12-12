@@ -32,6 +32,7 @@ export type PointHistoryEntry = {
 };
 
 export type MatchScoreState = MatchScoreSnapshot & {
+  firstServeConfirmed: boolean;
   scoringMode: ScoringMode;
   setsToWin: 1 | 2;
   targetGames: number;
@@ -67,6 +68,7 @@ export function createInitialScoreState(options?: {
     isTieBreak: options?.isTieBreak ?? false,
     isMatchTieBreak: options?.isMatchTieBreak ?? false,
     serving: options?.serving ?? "A",
+    firstServeConfirmed: false,
     scoringMode: options?.scoringMode ?? "golden_point",
     setsToWin: options?.setsToWin ?? 2,
     targetGames: options?.targetGames ?? 6,
@@ -91,6 +93,7 @@ export function normalizeScoreState(value: unknown, rules?: Parameters<typeof cr
     sets: Array.isArray(saved.sets) ? saved.sets : defaults.sets,
     currentSetGames: saved.currentSetGames && typeof saved.currentSetGames === "object" ? saved.currentSetGames : defaults.currentSetGames,
     currentGamePoints: saved.currentGamePoints && typeof saved.currentGamePoints === "object" ? saved.currentGamePoints : defaults.currentGamePoints,
+    firstServeConfirmed: saved.firstServeConfirmed === true,
     history: Array.isArray(saved.history) ? saved.history : [],
     pointHistory: Array.isArray(saved.pointHistory) ? saved.pointHistory : [],
     scoringMode: hasPersistedRuleSet ? (saved.scoringMode === "advantage" ? "advantage" : "golden_point") : rules?.scoringMode ?? defaults.scoringMode,
