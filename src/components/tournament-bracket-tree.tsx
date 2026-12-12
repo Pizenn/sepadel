@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { groupBracketRounds, type BracketNodeMatch } from "@/lib/padel/bracket";
-import { setLiveDisplayMatchesAction } from "@/app/actions/matches";
+import { formatBracketRoundLabel, groupBracketRounds, type BracketNodeMatch } from "@/lib/padel/bracket";
+import { saveMatchScheduleAction } from "@/app/actions/matches";
 import { createClient } from "@/lib/supabase/client";
 
 const labels: Record<string, string> = {
@@ -27,7 +27,9 @@ export function TournamentBracketTree({
   compact = false,
   canManageDisplay = false,
   tournamentId,
-  displayMatchIds = [],
+  defaultCategory,
+  scheduleCourts = [],
+  scheduleReferees = [],
 }: {
   matches: BracketNodeMatch[];
   title?: string;
@@ -36,9 +38,25 @@ export function TournamentBracketTree({
   canManageDisplay?: boolean;
   tournamentId?: string;
   displayMatchIds?: string[];
+  defaultCategory?: string | null;
+  scheduleCourts?: { id: string; name: string }[];
+  scheduleReferees?: { id: string; name: string }[];
 }) {
   const router = useRouter();
-  const categories = [...new Set(matches.map((match) => match.category ?? "__uncategorized__"))];
+  const categories = useMemo(() => [...new Set(matches.map((match) => match.category ?? "__uncategorized__"))], [matches]);
+  const [selectedCategory, setSelectedCategory] = useState(defaultCategory && categories.includes(defaultCategory) ? defaultCategory : categories[0] ?? "");
+
+  useEffect(() => {
+    if (defaultCategory) setSelectedCategory(defaultCategory);
+  }, [defaultCategory]);
+
+  useEffect(() => {
+    if (!categories.length) {
+      setSelectedCategory("");
+    } else if (!categories.includes(selectedCategory)) {
+      setSelectedCategory(categories[0]);
+    }
+  }, [categories, selectedCategory]);
 
   useEffect(() => {
     if (!tournamentId) return;
@@ -68,7 +86,15 @@ export function TournamentBracketTree({
 
   return (
     <>
-      {categories.map((category) => {
+      {categories.length > 0 && (
+        <nav className="maindraw-category-tabs" aria-label="Pilih kategori bracket">
+          {categories.map((category) => {
+            const name = category === "__uncategorized__" ? "Tanpa Kategori" : labels[category] ?? category;
+            return <button key={category} type="button" aria-pressed={selectedCategory === category} className={selectedCategory === category ? "active" : ""} onClick={() => setSelectedCategory(category)}>{name}</button>;
+          })}
+        </nav>
+      )}
+      {categories.filter((category) => category === selectedCategory).map((category) => {
         const categoryMatches = matches.filter((match) => (match.category ?? "__uncategorized__") === category);
         const rounds = groupBracketRounds(categoryMatches);
         if (!rounds.length) return null;
@@ -96,33 +122,13 @@ export function TournamentBracketTree({
               <div className="maindraw-tree">
                 {rounds.map((round, roundPos) => {
                   const hasNext = roundPos < rounds.length - 1;
-                  const previousRound = rounds[roundPos - 1];
-                  const previousRoundComplete = Boolean(previousRound?.matches.length)
-                    && previousRound!.matches.every((match) => match.status === "completed" || match.status === "cancelled");
-                  const canShowRound = round.roundIndex === 0 || previousRoundComplete;
-                  const readyMatchesInRound = round.matches.filter((match) =>
-                    match.status === "scheduled"
-                    && match.court_label !== "TBD"
-                    && [match.team_a_name, match.team_b_name].every((name) => name && name !== "BYE" && name !== "Menunggu peserta" && !name.startsWith("Winner Match #")),
-                  );
                   const pairGroups: BracketNodeMatch[][] = [];
                   for (let index = 0; index < round.matches.length; index += 2) pairGroups.push(round.matches.slice(index, index + 2));
 
                   return (
                     <div key={round.roundIndex} className="maindraw-round-col">
                       <div className="maindraw-round-title-wrap">
-                        <div className="maindraw-round-title">{round.roundTitle}</div>
-                        {canManageDisplay && tournamentId && canShowRound && readyMatchesInRound.length > 0 && (
-                          <form action={setLiveDisplayMatchesAction} className="maindraw-round-display-form">
-                            <input type="hidden" name="tournament_id" value={tournamentId} />
-                            <input type="hidden" name="mode" value="round" />
-                            <input type="hidden" name="category" value={category} />
-                            <input type="hidden" name="previous_round_index" value={previousRound?.roundIndex ?? ""} />
-                            <input type="hidden" name="round_index" value={round.roundIndex} />
-                            <input type="hidden" name="display_match_ids" value={JSON.stringify(readyMatchesInRound.map((match) => match.id))} />
-                            <button type="submit" className="maindraw-round-display-button">↪ Tampilkan Semua Match Babak Ini</button>
-                          </form>
-                        )}
+                        <div className="maindraw-round-title">{formatBracketRoundLabel(round.roundTitle)}</div>
                       </div>
                       <div className="maindraw-round-slots">
                         {pairGroups.map((pair, pairIndex) => (
@@ -132,16 +138,15 @@ export function TournamentBracketTree({
                               const winB = match.winner_side === "B";
                               const isScheduled = match.status === "scheduled";
                               const hasParticipants = [match.team_a_name, match.team_b_name].every((name) => name && name !== "BYE" && name !== "Menunggu peserta" && !name.startsWith("Winner Match #"));
-                              const isDisplaySelected = displayMatchIds.includes(match.id);
-                              const isUpcoming = isScheduled && hasParticipants && isDisplaySelected;
                               return (
                                 <article key={match.id} className={`maindraw-match status-${match.status}`}>
                                   <div className="maindraw-match-meta">
                                     <span>#{match.match_number ?? "-"} · {match.court_label}</span>
-                                    <em className={`maindraw-pill ${isUpcoming ? "upcoming" : match.status}`}>
-                                      {match.status === "completed" ? "FINAL" : match.status === "live" ? "● LIVE" : match.status === "cancelled" ? "BYE" : isUpcoming ? "UPCOMING NEXT" : hasParticipants ? "SCHEDULED" : "MENUNGGU PESERTA"}
+                                    <em className={`maindraw-pill ${match.status}`}>
+                                      {match.status === "completed" ? "FINAL" : match.status === "live" ? "● LIVE" : match.status === "cancelled" ? "BYE" : hasParticipants ? "SCHEDULED" : "MENUNGGU PESERTA"}
                                     </em>
                                   </div>
+                                  <div className="maindraw-match-round">Babak {formatBracketRoundLabel(round.roundTitle)}</div>
                                   {(match.referee_label || match.scheduled_at) && (
                                     <div className="maindraw-schedule-meta">
                                       {match.referee_label ? `Wasit: ${match.referee_label}` : "Wasit belum ditetapkan"}
@@ -161,17 +166,35 @@ export function TournamentBracketTree({
                                       <Link href={`/scoring?match=${encodeURIComponent(match.id)}`} className="maindraw-live-score-link">
                                         ◉ Live Score
                                       </Link>
-                                      {isScheduled && (
-                                        <form action={setLiveDisplayMatchesAction} className="maindraw-start-form">
-                                          <input type="hidden" name="tournament_id" value={tournamentId} />
-                                          <input type="hidden" name="mode" value="match" />
-                                          <input type="hidden" name="display_match_ids" value={JSON.stringify([match.id])} />
-                                          <button type="submit" className="maindraw-start-button" disabled={isDisplaySelected}>
-                                            {isDisplaySelected ? "✓ Upcoming Next" : "Tampilkan di Display"}
-                                          </button>
-                                        </form>
-                                      )}
                                     </div>
+                                  )}
+                                  {canManageDisplay && tournamentId && isScheduled && scheduleCourts.length > 0 && (
+                                    <details className="bracket-schedule-editor">
+                                      <summary>Atur jadwal</summary>
+                                      <form action={saveMatchScheduleAction} className="bracket-schedule-form">
+                                        <input type="hidden" name="tournament_id" value={tournamentId} />
+                                        <input type="hidden" name="match_id" value={match.id} />
+                                        <input type="hidden" name="timezone_offset_minutes" value="-420" />
+                                        <label>Court
+                                          <select name="court_id" defaultValue={match.court_id ?? scheduleCourts[0]?.id} required>
+                                            {scheduleCourts.map((court) => <option key={court.id} value={court.id}>{court.name}</option>)}
+                                          </select>
+                                        </label>
+                                        <label>Wasit
+                                          <select name="assigned_referee_id" defaultValue={match.assigned_referee_id ?? ""}>
+                                            <option value="">Ikuti wasit court</option>
+                                            {scheduleReferees.map((referee) => <option key={referee.id} value={referee.id}>{referee.name}</option>)}
+                                          </select>
+                                        </label>
+                                        <label>Urutan
+                                          <input type="number" name="court_order" min="1" max="999" defaultValue={match.court_order ?? 1} required />
+                                        </label>
+                                        <label>Tanggal & waktu
+                                          <input type="datetime-local" name="scheduled_at" defaultValue={match.scheduled_at ? new Date(Date.parse(match.scheduled_at) - 7 * 60 * 60 * 1000).toISOString().slice(0, 16) : ""} required />
+                                        </label>
+                                        <button type="submit" className="maindraw-schedule-save">Simpan jadwal</button>
+                                      </form>
+                                    </details>
                                   )}
                                   {match.sets_detail && !isScheduled && <div className="maindraw-sets-foot">{match.sets_detail}</div>}
                                 </article>

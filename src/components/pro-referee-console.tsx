@@ -50,9 +50,19 @@ export function ProRefereeConsole({
     ...matches.map((match) => match.tournament_id),
     ...assignedCourts.map((court) => court.tournament_id),
   ])].join(",");
+  const tournaments = [...new Map([
+    ...matches.map((match) => [match.tournament_id, match.tournament_name ?? "Tournament"] as const),
+    ...assignedCourts.map((court) => [court.tournament_id, court.tournament_name] as const),
+  ]).entries()].map(([id, name]) => ({ id, name }));
   const [selectedId, setSelectedId] = useState<string>(
     (requestedMatchId && matches.some((match) => match.id === requestedMatchId) ? requestedMatchId : null)
       ?? preferredRefereeMatch(matches)?.id
+      ?? "",
+  );
+  const [selectedTournamentId, setSelectedTournamentId] = useState<string>(
+    (requestedMatchId ? matches.find((match) => match.id === requestedMatchId)?.tournament_id : null)
+      ?? preferredRefereeMatch(matches)?.tournament_id
+      ?? tournaments[0]?.id
       ?? "",
   );
   const [manualSelection, setManualSelection] = useState(false);
@@ -61,6 +71,15 @@ export function ProRefereeConsole({
   const matchesRef = useRef(matches);
 
   useEffect(() => { matchesRef.current = matches; }, [matches]);
+
+  useEffect(() => {
+    if (!tournaments.length) return;
+    if (!tournaments.some((tournament) => tournament.id === selectedTournamentId)) {
+      setSelectedTournamentId(tournaments[0].id);
+      setSelectedId(preferredRefereeMatch(matches.filter((match) => match.tournament_id === tournaments[0].id))?.id ?? "");
+      setManualSelection(false);
+    }
+  }, [matches, selectedTournamentId, tournaments]);
 
   useEffect(() => {
     if (!tournamentIdsKey) return;
@@ -79,7 +98,11 @@ export function ProRefereeConsole({
           if (!event.data?.tournamentId || tournamentIdsKey.split(",").includes(event.data.tournamentId)) {
             // Keep the requested id even if this render has not received its new
             // assignment yet; the refreshed server payload will resolve it below.
-            if (event.data?.matchId) setSelectedId(event.data.matchId);
+            if (event.data?.matchId) {
+              setSelectedId(event.data.matchId);
+              const pushedMatch = matchesRef.current.find((match) => match.id === event.data?.matchId);
+              if (pushedMatch) setSelectedTournamentId(pushedMatch.tournament_id);
+            }
             setManualSelection(false);
             refresh();
           }
@@ -123,13 +146,14 @@ export function ProRefereeConsole({
     };
   }, [router, tournamentIdsKey]);
 
-  const selectedMatch = matches.find((match) => match.id === selectedId);
-  const activeDisplayMatch = preferredRefereeMatch(matches.filter((match) => match.display_selected && match.status === "scheduled"));
+  const tournamentMatches = matches.filter((match) => match.tournament_id === selectedTournamentId);
+  const selectedMatch = tournamentMatches.find((match) => match.id === selectedId);
+  const activeDisplayMatch = preferredRefereeMatch(tournamentMatches.filter((match) => match.display_selected && match.status === "scheduled"));
   const activeMatch = (manualSelection && selectedMatch && ["scheduled", "live", "paused"].includes(selectedMatch.status)
     ? selectedMatch
     : selectedMatch && ["live", "paused"].includes(selectedMatch.status)
       ? selectedMatch
-      : activeDisplayMatch ?? preferredRefereeMatch(matches.filter((match) => ["scheduled", "live", "paused"].includes(match.status))))
+      : activeDisplayMatch ?? preferredRefereeMatch(tournamentMatches.filter((match) => ["scheduled", "live", "paused"].includes(match.status))))
     ?? selectedMatch
     ?? null;
   const canSkipZeroZeroGroupMatch = Boolean(activeMatch?.stage === "group" && activeMatch.score
@@ -161,12 +185,18 @@ export function ProRefereeConsole({
   if (!activeMatch) {
     return (
       <section className="pro-umpire-empty">
+        {tournaments.length > 1 && <label className="referee-tournament-picker"><span>Pilih turnamen</span><select value={selectedTournamentId} onChange={(event) => {
+          const tournamentId = event.target.value;
+          setSelectedTournamentId(tournamentId);
+          setSelectedId(preferredRefereeMatch(matches.filter((match) => match.tournament_id === tournamentId))?.id ?? "");
+          setManualSelection(false);
+        }}>{tournaments.map((tournament) => <option key={tournament.id} value={tournament.id}>{tournament.name}</option>)}</select></label>}
         <div className="empty-icon">♙</div>
         <h2>Belum ada pertandingan ditugaskan untuk Anda</h2>
         <p>
           Halo <b>{refereeName}</b>.{" "}
-          {assignedCourts.length > 0
-            ? `Anda ditugaskan oleh Operator di ${assignedCourts.map((c) => c.court_name).join(", ")}, namun belum ada jadwal pertandingan aktif di lapangan tersebut.`
+          {assignedCourts.filter((court) => court.tournament_id === selectedTournamentId).length > 0
+            ? `Anda ditugaskan oleh Operator di ${assignedCourts.filter((court) => court.tournament_id === selectedTournamentId).map((c) => c.court_name).join(", ")}, namun belum ada jadwal pertandingan aktif di turnamen ini.`
             : "Operator belum menugaskan Anda ke lapangan mana pun. Hubungi Operator turnamen untuk penugasan court."}
         </p>
       </section>
@@ -190,6 +220,12 @@ export function ProRefereeConsole({
         </div>
 
         <div className="pro-umpire-sync">
+          {tournaments.length > 1 && <label className="referee-tournament-picker"><span>Turnamen</span><select value={selectedTournamentId} onChange={(event) => {
+            const tournamentId = event.target.value;
+            setSelectedTournamentId(tournamentId);
+            setSelectedId(preferredRefereeMatch(matches.filter((match) => match.tournament_id === tournamentId))?.id ?? "");
+            setManualSelection(false);
+          }}>{tournaments.map((tournament) => <option key={tournament.id} value={tournament.id}>{tournament.name}</option>)}</select></label>}
           {timing && <MatchDurationBadge timing={timing} className="pro-timer-large" />}
             <span className={`pro-live-indicator ${activeMatch.status === "live" ? "on" : activeMatch.display_selected && activeMatch.status === "scheduled" ? "on" : ""}`}>
             <i /> {activeMatch.status === "live" ? "LIVE DI VIDEOTRON" : activeMatch.display_selected && activeMatch.status === "scheduled" ? "LIVE · MENUNGGU WASIT MEMULAI" : activeMatch.status.toUpperCase()}
@@ -204,9 +240,9 @@ export function ProRefereeConsole({
         </div>
       </div>
 
-      {matches.length > 1 && (
+      {tournamentMatches.length > 1 && (
         <div className="pro-match-switcher" role="tablist" aria-label="Pertandingan yang ditugaskan">
-          {[...matches].sort((a, b) => a.court_label.localeCompare(b.court_label, "id")
+          {[...tournamentMatches].sort((a, b) => a.court_label.localeCompare(b.court_label, "id")
             || (a.court_order ?? Number.MAX_SAFE_INTEGER) - (b.court_order ?? Number.MAX_SAFE_INTEGER)
             || Date.parse(a.scheduled_at ?? "9999-12-31") - Date.parse(b.scheduled_at ?? "9999-12-31")
             || (a.match_number ?? 0) - (b.match_number ?? 0)).map((m) => (

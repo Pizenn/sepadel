@@ -167,7 +167,8 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
     if (totalTbPoints % 2 === 1) {
       serving = serving === "A" ? "B" : "A";
     }
-    if (pts[sideKey] >= tieBreakPoints && pts[sideKey] - pts[otherKey] >= 2) {
+    const targetTieBreakPoints = isMatchTieBreak ? 10 : tieBreakPoints;
+    if (pts[sideKey] >= targetTieBreakPoints && pts[sideKey] - pts[otherKey] >= 2) {
       if (isMatchTieBreak) {
         const matchTieBreakSet = { a: side === "A" ? 1 : 0, b: side === "B" ? 1 : 0, tieBreak: { a: pts.a, b: pts.b } };
         const sets = [...state.sets, matchTieBreakSet];
@@ -236,11 +237,10 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
   pts.b = 0;
   serving = serving === "A" ? "B" : "A";
 
-  // Formats with a tie-break at the target (for example 6-6) require a
-  // two-game lead before that point. Other Boto formats explicitly allow a
-  // one-game lead at the target (for example 4-3 or 6-5).
-  const requiredLead = tieBreakAt === null ? 1 : 2;
-  const setWon = games[sideKey] >= targetGames && games[sideKey] - games[otherKey] >= requiredLead;
+  // These tournament formats decide the set as soon as one side reaches its
+  // game target while ahead. A tie-break is played only when both reach the
+  // configured tie-break score (such as 6-6 or 8-8).
+  const setWon = games[sideKey] >= targetGames && games[sideKey] > games[otherKey];
   if (setWon) {
     sets.push({ a: games.a, b: games.b });
     const winner = checkMatchWinner(sets, state.setsToWin);

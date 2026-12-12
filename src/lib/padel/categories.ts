@@ -55,6 +55,9 @@ export function getCategoryScoringRules(category: string | null | undefined, sta
       rules.setsToWin = 2;
       rules.decidingMatchTieBreak = true;
       rules.tieBreakAt = 6;
+      // Regular sets still use a 7-point tie-break; the deciding match
+      // tie-break is handled as 10 points by the scoring engine.
+      rules.tieBreakPoints = 7;
       return rules;
     }
     if (stage === "final" && category === "mixta_womens") {

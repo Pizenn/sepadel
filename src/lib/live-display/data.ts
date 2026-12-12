@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { DEMO_ROLE_COOKIE, hasSupabaseConfig, isDemoModeEnabled, isValidAppRole } from "@/lib/demo/config";
 import { getDemoStore, type MatchTiming } from "@/lib/demo/store";
 import { buildBracketNodeMatches, type BracketNodeMatch } from "@/lib/padel/bracket";
-import { readLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
+import { readLiveDisplayMatchIds, readLiveDisplayView } from "@/lib/live-display/display-selection";
 import { createInitialScoreState, formatPointDisplay, formatSetsSummary, type MatchScoreState } from "@/lib/padel/scoring";
 import { createClient } from "@/lib/supabase/server";
 
@@ -38,6 +38,8 @@ export type LiveDisplayPayload = {
   courts: LiveCourtCardData[];
   bracketMatches: BracketNodeMatch[];
   displayMatchIds: string[];
+  liveDisplayView: "broadcast" | "bracket";
+  liveDisplayCategory: string | null;
   tickerItems: string[];
   brandingConfig: Record<string, unknown> | null;
   brandingUpdatedAt: string | null;
@@ -57,6 +59,8 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
   let courtCards: LiveCourtCardData[] = [];
   let bracketMatches: BracketNodeMatch[] = [];
   let displayMatchIds: string[] = [];
+  let liveDisplayView: "broadcast" | "bracket" = "broadcast";
+  let liveDisplayCategory: string | null = null;
   let tickerItems: string[] = [];
   let brandingConfig: Record<string, unknown> | null = null;
   let brandingUpdatedAt: string | null = null;
@@ -78,6 +82,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
       try {
         const parsed = JSON.parse(savedBranding) as unknown;
         displayMatchIds = readLiveDisplayMatchIds(parsed);
+        ({ view: liveDisplayView, bracketCategory: liveDisplayCategory } = readLiveDisplayView(parsed));
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           const savedConfig = parsed as Record<string, unknown>;
           if (Number.isFinite(savedConfig.width) && Number.isFinite(savedConfig.height) && Array.isArray(savedConfig.layoutElements)) {
@@ -202,6 +207,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
       if (brandingData?.config && typeof brandingData.config === "object" && !Array.isArray(brandingData.config)) {
         const savedConfig = brandingData.config as Record<string, unknown>;
         displayMatchIds = readLiveDisplayMatchIds(savedConfig);
+        ({ view: liveDisplayView, bracketCategory: liveDisplayCategory } = readLiveDisplayView(savedConfig));
         if (Number.isFinite(savedConfig.width) && Number.isFinite(savedConfig.height) && Array.isArray(savedConfig.layoutElements)) {
           brandingConfig = savedConfig;
           brandingUpdatedAt = brandingData.updated_at ?? null;
@@ -332,6 +338,8 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
     courts: courtCards,
     bracketMatches,
     displayMatchIds,
+    liveDisplayView,
+    liveDisplayCategory,
     tickerItems,
     brandingConfig,
     brandingUpdatedAt,

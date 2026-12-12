@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { renderEventDisplayCanvas, type DisplayMedia } from "@/components/event-display-renderer";
 import type { EditorConfig } from "@/components/branding-studio-editor";
 import type { LiveCourtCardData } from "@/lib/live-display/data";
@@ -16,14 +16,16 @@ export function LiveBrandingCanvas({
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imageCache = useRef(new Map<string, DisplayMedia>());
+  const imageLoads = useRef(new Map<string, Promise<void>>());
   const fontFaces = useRef(new Map<string, { url: string; face: FontFace }>());
-  const [nowMs, setNowMs] = useState(0);
+  const renderData = useRef<{ layout: EditorConfig; tournamentName: string; courts: LiveCourtCardData[] } | null>(null);
 
   useEffect(() => () => {
     fontFaces.current.forEach(({ face }) => document.fonts.delete(face));
     fontFaces.current.clear();
     imageCache.current.forEach((media) => { if (media instanceof HTMLVideoElement) media.pause(); });
     imageCache.current.clear();
+    imageLoads.current.clear();
   }, []);
 
   useEffect(() => {
@@ -45,8 +47,12 @@ export function LiveBrandingCanvas({
       layoutElements,
     } as unknown as EditorConfig;
     if (!canvas || !Number.isFinite(layout.width) || !Number.isFinite(layout.height) || !Array.isArray(layout.layoutElements)) return;
-    canvas.width = layout.width;
-    canvas.height = layout.height;
+    // Assigning canvas dimensions clears its bitmap and resets the context even
+    // when the values are unchanged. Keep the live video loop from flashing by
+    // resizing only when the output resolution actually changes.
+    if (canvas.width !== layout.width) canvas.width = layout.width;
+    if (canvas.height !== layout.height) canvas.height = layout.height;
+    renderData.current = { layout, tournamentName, courts };
     let cancelled = false;
     const sources = [
       ...[layout.backgroundImage, layout.eventLogo].filter((source): source is string => Boolean(source)).map((source) => ({ source, video: false })),
@@ -54,7 +60,9 @@ export function LiveBrandingCanvas({
     ];
     const requests = sources.map(({ source, video }) => {
       if (imageCache.current.has(source)) return Promise.resolve();
-      return new Promise<void>((resolve) => {
+      const pendingLoad = imageLoads.current.get(source);
+      if (pendingLoad) return pendingLoad;
+      const request = new Promise<void>((resolve) => {
         if (video) {
           const player = document.createElement("video");
           player.crossOrigin = "anonymous";
@@ -63,17 +71,35 @@ export function LiveBrandingCanvas({
           player.autoplay = true;
           player.playsInline = true;
           player.preload = "auto";
-          player.oncanplay = () => { imageCache.current.set(source, player); void player.play().catch(() => undefined); resolve(); };
-          player.onerror = () => resolve();
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            imageLoads.current.delete(source);
+            resolve();
+          };
+          player.addEventListener("canplay", () => {
+            if (!imageCache.current.has(source)) imageCache.current.set(source, player);
+            // A media element can emit `canplay` more than once after buffering.
+            // Only start it once; subsequent readiness events must not restart it.
+            if (!player.dataset.sepadelStarted) {
+              player.dataset.sepadelStarted = "true";
+              void player.play().catch(() => undefined);
+            }
+            finish();
+          }, { once: true });
+          player.addEventListener("error", finish, { once: true });
           player.src = source;
           player.load();
         } else {
           const image = new Image();
-          image.onload = () => { imageCache.current.set(source, image); resolve(); };
-          image.onerror = () => resolve();
+          image.onload = () => { imageCache.current.set(source, image); imageLoads.current.delete(source); resolve(); };
+          image.onerror = () => { imageLoads.current.delete(source); resolve(); };
           image.src = source;
         }
       });
+      imageLoads.current.set(source, request);
+      return request;
     });
     const fonts = (layout.fonts ?? []).map(async (font) => {
       if (font.status !== "ready" || !font.url) return;
@@ -92,15 +118,23 @@ export function LiveBrandingCanvas({
       }
     });
     void Promise.all([...requests, ...fonts]).then(() => {
-      if (!cancelled) renderEventDisplayCanvas(canvas, layout, tournamentName, imageCache.current, courts, nowMs);
+      if (!cancelled) renderEventDisplayCanvas(canvas, layout, tournamentName, imageCache.current, courts, Date.now());
     });
     return () => { cancelled = true; };
-  }, [config, tournamentName, courts, nowMs]);
+  }, [config, tournamentName, courts]);
 
   useEffect(() => {
-    const hasVideo = Array.isArray(config.sponsors) && config.sponsors.some((sponsor) => (sponsor as { mediaType?: string }).mediaType === "video");
-    if (!hasVideo) {
-      const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const mediaUrls = [config.backgroundImage, config.eventLogo, ...(Array.isArray(config.sponsors) ? config.sponsors.map((sponsor) => (sponsor as { url?: string }).url) : [])]
+      .filter((url): url is string => typeof url === "string");
+    const hasAnimation = mediaUrls.some((url) => /\.(?:gif|apng|webp|avif)(?:[?#].*)?$/i.test(url))
+      || (Array.isArray(config.sponsors) && config.sponsors.some((sponsor) => (sponsor as { mediaType?: string }).mediaType === "video"));
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (!hasAnimation) {
+      const timer = window.setInterval(() => {
+        const current = renderData.current;
+        if (current) renderEventDisplayCanvas(canvas, current.layout, current.tournamentName, imageCache.current, current.courts, Date.now());
+      }, 1000);
       return () => window.clearInterval(timer);
     }
     let frame = 0;
@@ -108,7 +142,8 @@ export function LiveBrandingCanvas({
     const tick = (now: number) => {
       if (now - lastUpdate >= 34) {
         lastUpdate = now;
-        setNowMs(Date.now());
+        const current = renderData.current;
+        if (current) renderEventDisplayCanvas(canvas, current.layout, current.tournamentName, imageCache.current, current.courts, Date.now());
       }
       frame = window.requestAnimationFrame(tick);
     };

@@ -7,7 +7,7 @@ import { getDemoStore } from "@/lib/demo/store";
 import { calculateStandings, createInitialScoreState, normalizeScoreState, type MatchScoreState } from "@/lib/padel/scoring";
 import { buildBracketNodeMatches } from "@/lib/padel/bracket";
 import { readLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
-import { TournamentBracketTree } from "@/components/tournament-bracket-tree";
+import { TournamentStandingsBracketPanel, type MatchHistoryEntry } from "@/components/tournament-standings-bracket-panel";
 import { BracketGeneratorForm } from "@/components/bracket-generator-form";
 import {
   deleteCourtAction,
@@ -21,11 +21,12 @@ import {
   AddRefereeForm,
   AddTeamForm,
   CreateRefereeAccountForm,
+  ScheduleMatchForm,
 } from "@/components/tournament-section-forms";
 import { MatchScoringConsole, type ScoringMatchItem } from "@/components/match-scoring-console";
 import { OopScheduleImportForm } from "@/components/oop-schedule-import-form";
 import { OopScheduleGeneratorForm } from "@/components/oop-schedule-generator-form";
-import { GroupStageStandings, type GroupStageStandingGroup } from "@/components/group-stage-standings";
+import type { GroupStageStandingGroup } from "@/components/group-stage-standings";
 
 export const instant = false;
 
@@ -71,7 +72,6 @@ async function TournamentSectionContent({
 let refereeOptions: { id: string; full_name: string }[] = [];
 let courtReferees: { user_id: string; label: string }[] = [];
 let courtsWithBusyReferee = new Set<string>();
-let displayMatchIds: string[] = [];
 
   if (isDemo) {
     const store = getDemoStore();
@@ -204,6 +204,10 @@ let displayMatchIds: string[] = [];
       const tournamentMatches = store.matches.filter((m) => m.tournament_id === id);
       const courtMap = new Map(tournamentCourts.map((c) => [c.id, c.court_name ?? `Court ${c.court_number}`]));
       const refereeMap = new Map(store.refereeAccounts.map((referee) => [referee.id, referee.full_name]));
+      const nextCourtOrderById = Object.fromEntries(tournamentCourts.map((court) => [
+        court.id,
+        Math.max(0, ...tournamentMatches.filter((match) => match.court_id === court.id).map((match) => Number(match.court_order ?? 0))) + 1,
+      ]));
       const scoringMatches: ScoringMatchItem[] = tournamentMatches.map((m) => {
         const teamA = store.teams.find((team) => team.tournament_id === id && team.team_name === m.team_a_name);
         return {
@@ -211,6 +215,8 @@ let displayMatchIds: string[] = [];
         tournament_id: m.tournament_id,
         round_name: m.round_name,
         match_number: m.match_number,
+        stage: m.stage ?? null,
+        bracket_round_index: m.bracket_round_index ?? null,
         status: m.status,
         court_id: m.court_id,
         court_label: (m.court_id && courtMap.get(m.court_id)) || "Belum ada court",
@@ -233,6 +239,21 @@ let displayMatchIds: string[] = [];
           <div className="workspace-section-heading">
             <div><span className="section-overline">MATCHES & SCORING</span><h2>{title}</h2><p>{description}</p></div>
           </div>
+          <section className="manual-match-panel">
+            <div className="manual-match-heading"><div><span className="section-overline">CUSTOM MATCH</span><h3>Buat match manual</h3><p>Pilih lawan dari daftar pemain, lalu tentukan babak, court, wasit, dan urutannya.</p></div></div>
+            <ScheduleMatchForm
+              tournamentId={id}
+              nextMatchNumber={Math.max(0, ...tournamentMatches.map((match) => Number(match.match_number ?? 0))) + 1}
+              nextCourtOrderById={nextCourtOrderById}
+              courts={tournamentCourts.filter((court) => court.is_active)}
+              referees={store.refereeAccounts.filter((referee) => referee.is_active && (assignedRefereeIds.has(referee.id) || tournamentCourts.some((court) => court.assigned_referee === referee.id))).map((referee) => ({ id: referee.id, full_name: referee.full_name }))}
+              teams={tournamentTeams.map((team) => ({
+                ...team,
+                player_names: [team.player_a_id, team.player_b_id].map((playerId) => store.players.find((player) => player.id === playerId)?.full_name).filter(Boolean).join(" / "),
+              }))}
+              isDemo
+            />
+          </section>
           <OopScheduleGeneratorForm tournamentId={id} />
           <MatchScoringConsole
             matches={scoringMatches}
@@ -250,18 +271,15 @@ let displayMatchIds: string[] = [];
 
     // standings-bracket (Demo Mode)
     const tournamentMatches = store.matches.filter((m) => m.tournament_id === id);
-    try {
-      displayMatchIds = readLiveDisplayMatchIds(store.brandingConfigs[id] ? JSON.parse(store.brandingConfigs[id]) as unknown : null);
-    } catch {
-      displayMatchIds = [];
-    }
     const courtMap = new Map(tournamentCourts.map((c) => [c.id, c.court_name ?? `Court ${c.court_number}`]));
       const refereeByCourt = new Map(tournamentCourts.flatMap((court) => {
         const referee = store.refereeAccounts.find((item) => item.id === court.assigned_referee);
         return referee ? [[court.id, referee.full_name] as [string, string]] : [];
       }));
-      const bracketMatches = buildBracketNodeMatches(tournamentMatches, courtMap, refereeByCourt);
-    const standings = calculateStandings(tournamentTeams, tournamentMatches);
+      const bracketMatches = buildBracketNodeMatches(tournamentMatches.map((match) => ({ ...match,
+        assigned_referee_id: match.assigned_referee_id ?? null,
+        court_order: match.court_order ?? null,
+      })), courtMap, refereeByCourt);
     const demoGroupStandings: GroupStageStandingGroup[] = [...new Set(tournamentTeams.filter((team) => team.group_name).map((team) => `${team.category ?? "__uncategorized__"}|${team.group_name}`))]
       .sort()
       .map((key) => {
@@ -295,71 +313,25 @@ let displayMatchIds: string[] = [];
           <div><span className="section-overline">LIVE BRACKET & STANDINGS</span><h2>{title}</h2><p>{description}</p></div>
         </div>
 
-        <BracketGeneratorForm
+        <TournamentStandingsBracketPanel
           tournamentId={id}
-          teams={tournamentTeams}
-          courts={tournamentCourts.filter((court) => court.is_active && court.assigned_referee && store.refereeAccounts.some((referee) => referee.id === court.assigned_referee && referee.is_active)).map((court) => ({
-            id: court.id,
-            court_number: court.court_number,
-            court_name: court.court_name ?? `Court ${court.court_number}`,
-            referee_name: store.refereeAccounts.find((referee) => referee.id === court.assigned_referee)?.full_name ?? "Wasit",
+          groups={demoGroupStandings}
+          bracketMatches={bracketMatches}
+          history={tournamentMatches.filter((match) => match.status === "completed" && match.winner_team).map((match): MatchHistoryEntry => ({
+            id: match.id, number: match.match_number, category: match.category ?? "Tanpa kategori", round: match.round_name ?? "Match",
+            teamA: match.team_a_name || "Tim A", teamB: match.team_b_name || "Tim B", winner: match.winner_team!,
+            score: match.score.sets.length ? match.score.sets.map((set) => `${set.a}-${set.b}`).join(", ") : `${match.score.currentSetGames.a}-${match.score.currentSetGames.b}`,
+            court: courtMap.get(match.court_id ?? "") ?? "Court belum ditentukan",
           }))}
-        />
-
-        {demoGroupStandings.length > 0 && <GroupStageStandings tournamentId={id} groups={demoGroupStandings} canEdit={profile.role !== "referee"} />}
-
-        <TournamentBracketTree
-          matches={bracketMatches}
+          canManage={profile.role !== "referee"}
           title={`${tournament.name} · Maindraw Bracket`}
-          subtitle="Skor terisi otomatis setelah pertandingan selesai dan 0-0 sebelum dimulai. Pemenang melaju otomatis hingga Final."
-          canManageDisplay={profile.role !== "referee"}
-          tournamentId={id}
-          displayMatchIds={displayMatchIds}
+          scheduleCourts={tournamentCourts.filter((court) => court.is_active).map((court) => ({ id: court.id, name: court.court_name ?? `Court ${court.court_number}` }))}
+          scheduleReferees={store.refereeAccounts.filter((referee) => referee.is_active && assignedRefereeIds.has(referee.id)).map((referee) => ({ id: referee.id, name: referee.full_name }))}
+          knockoutTools={<BracketGeneratorForm tournamentId={id} teams={tournamentTeams} courts={tournamentCourts.filter((court) => court.is_active && court.assigned_referee && store.refereeAccounts.some((referee) => referee.id === court.assigned_referee && referee.is_active)).map((court) => ({
+            id: court.id, court_number: court.court_number, court_name: court.court_name ?? `Court ${court.court_number}`,
+            referee_name: store.refereeAccounts.find((referee) => referee.id === court.assigned_referee)?.full_name ?? "Wasit",
+          }))} />}
         />
-
-        <div className="section-title" style={{ marginTop: 26 }}>
-          <div>
-            <span className="section-overline">TEAM STANDINGS</span>
-            <h2>Klasemen & Rekap Pertandingan</h2>
-          </div>
-        </div>
-
-        {standings.length === 0 ? (
-          <EmptyState icon="⌁" title="Belum ada tim terdaftar" description="Tambahkan tim dan selesaikan match untuk melihat klasemen." />
-        ) : (
-          <div className="standings-table-wrap">
-            <table className="standings-table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>Team</th>
-                  <th>Category</th>
-                  <th>P</th>
-                  <th>W</th>
-                  <th>L</th>
-                  <th>Sets (W-L)</th>
-                  <th>Games (W-L)</th>
-                  <th>Pts</th>
-                </tr>
-              </thead>
-              <tbody>
-                {standings.map((row, idx) => (
-                  <tr key={row.teamId}>
-                    <td>{idx + 1}</td>
-                    <td><b>{row.teamName}</b></td>
-                    <td>{row.category ?? "-"}</td>
-                    <td>{row.played}</td>
-                    <td>{row.won}</td>
-                    <td>{row.lost}</td>
-                    <td>{row.setsWon}-{row.setsLost}</td>
-                    <td>{row.gamesWon}-{row.gamesLost}</td>
-                    <td className="pts-col">{row.points}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </>
     );
   }
@@ -387,7 +359,7 @@ let displayMatchIds: string[] = [];
     });
     errorText = result.error?.message ?? null;
   } else if (sectionKey === "matches") {
-      const [matchesRes, courtsRes, membershipRes, brandingRes] = await Promise.all([
+      const [matchesRes, courtsRes, membershipRes, brandingRes, scheduleTeamsRes] = await Promise.all([
       supabase
         .from("matches")
         .select("id, round_name, match_number, status, court_id, assigned_referee_id, court_order, winner_team, scheduled_at, score_state, scoring_mode, sets_to_win, category, stage, group_name, bracket_round_index, bracket_category, placeholder_a, placeholder_b, referee_id_at_start, referee_name_at_start, team_a:teams!matches_team_a_fkey(id, team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(id, team_name, category, player_a_id, player_b_id)")
@@ -398,16 +370,31 @@ let displayMatchIds: string[] = [];
         .order("match_number", { ascending: true }),
       supabase
         .from("courts")
-        .select("id, court_number, court_name, assigned_referee")
+        .select("id, court_number, court_name, assigned_referee, is_active")
         .eq("tournament_id", id)
         .order("court_number", { ascending: true }),
       supabase.from("tournament_users").select("user_id").eq("tournament_id", id).eq("role", "referee"),
       supabase.from("event_branding").select("config").eq("tournament_id", id).maybeSingle(),
+      supabase.from("teams").select("id, team_name, category, group_name, player_a_id, player_b_id, player_a:players!teams_player_a_id_fkey(full_name), player_b:players!teams_player_b_id_fkey(full_name)").eq("tournament_id", id).order("team_name", { ascending: true }),
     ]);
-    errorText = matchesRes.error?.message ?? null;
-    const courtRows = (courtsRes.data ?? []) as { id: string; court_number: number; court_name: string | null; assigned_referee: string | null }[];
+    errorText = matchesRes.error?.message ?? courtsRes.error?.message ?? scheduleTeamsRes.error?.message ?? null;
+    const courtRows = (courtsRes.data ?? []) as { id: string; court_number: number; court_name: string | null; assigned_referee: string | null; is_active: boolean }[];
     const courtMap = new Map(courtRows.map((c) => [c.id, c.court_name ?? `Court ${c.court_number}`]));
     const matchRows = matchesRes.data ?? [];
+    const nextCourtOrderById = Object.fromEntries(courtRows.map((court) => [
+      String(court.id),
+      Math.max(0, ...matchRows.filter((match) => String(match.court_id ?? "") === String(court.id)).map((match) => Number(match.court_order ?? 0))) + 1,
+    ]));
+    const scheduleTeams = (scheduleTeamsRes.data ?? []).map((team) => {
+      const oneName = (value: unknown) => Array.isArray(value) ? String((value[0] as { full_name?: string } | undefined)?.full_name ?? "") : String((value as { full_name?: string } | null)?.full_name ?? "");
+      return {
+        id: String(team.id), team_name: String(team.team_name), category: team.category ? String(team.category) : null,
+        group_name: team.group_name ? String(team.group_name) : null,
+        player_names: [oneName(team.player_a), oneName(team.player_b)].filter(Boolean).join(" / "),
+        player_a_id: team.player_a_id ? String(team.player_a_id) : null,
+        player_b_id: team.player_b_id ? String(team.player_b_id) : null,
+      };
+    });
     const assignedRefereeByCourt = new Map(courtRows.map((court) => [court.id, court.assigned_referee]));
     const busyReferees = new Set(matchRows.filter((match) => match.status === "live" || match.status === "paused")
       .map((match) => match.assigned_referee_id ?? (match.court_id ? assignedRefereeByCourt.get(String(match.court_id)) : null))
@@ -417,6 +404,10 @@ let displayMatchIds: string[] = [];
       ...(membershipRes.data ?? []).map((membership) => membership.user_id),
       ...matchRows.map((match) => match.assigned_referee_id),
     ].filter((value): value is string => Boolean(value)))];
+    const schedulableRefereeIds = new Set([
+      ...courtRows.map((court) => court.assigned_referee),
+      ...(membershipRes.data ?? []).map((membership) => membership.user_id),
+    ].filter((value): value is string => Boolean(value)));
     const refereeRows = refereeIds.length ? await supabase.from("profiles").select("id, full_name").in("id", refereeIds) : { data: [], error: null };
     errorText = errorText ?? refereeRows.error?.message ?? null;
     const refereeMap = new Map((refereeRows.data ?? []).map((referee) => [String(referee.id), String(referee.full_name ?? "Wasit")]));
@@ -432,6 +423,8 @@ let displayMatchIds: string[] = [];
         tournament_id: id,
         round_name: m.round_name ? String(m.round_name) : null,
         match_number: m.match_number ? Number(m.match_number) : null,
+        stage: m.stage ? String(m.stage) : null,
+        bracket_round_index: m.bracket_round_index === null || m.bracket_round_index === undefined ? null : Number(m.bracket_round_index),
         status: String(m.status ?? "scheduled"),
         court_id: courtId,
         court_label: (courtId && courtMap.get(courtId)) || "Court belum ditentukan",
@@ -461,6 +454,18 @@ let displayMatchIds: string[] = [];
         <div className="workspace-section-heading">
           <div><span className="section-overline">TOURNAMENT DATA</span><h2>{title}</h2><p>{description}</p></div>
         </div>
+          <section className="manual-match-panel">
+            <div className="manual-match-heading"><div><span className="section-overline">CUSTOM MATCH</span><h3>Buat match manual</h3><p>Pilih lawan dari daftar pemain, lalu tentukan babak, court, wasit, dan urutannya.</p></div></div>
+            <ScheduleMatchForm
+              tournamentId={id}
+              nextMatchNumber={Math.max(0, ...matchRows.map((match) => Number(match.match_number ?? 0))) + 1}
+              nextCourtOrderById={nextCourtOrderById}
+              courts={courtRows.filter((court) => court.is_active)}
+              referees={(refereeRows.data ?? []).filter((referee) => schedulableRefereeIds.has(String(referee.id))).map((referee) => ({ id: String(referee.id), full_name: String(referee.full_name ?? "Wasit") }))}
+              teams={scheduleTeams}
+              isDemo={false}
+            />
+          </section>
         <OopScheduleGeneratorForm tournamentId={id} />
         {errorText ? (
           <div className="notice" role="alert"><span>!</span><p>Data match tidak dapat dimuat ({errorText}).</p></div>
@@ -533,18 +538,17 @@ let displayMatchIds: string[] = [];
       .map((referee) => ({ id: String(referee.id), full_name: String(referee.full_name) }));
   } else {
     // Supabase bracket and standings
-    const [teamsRes, matchesRes, courtsRes, brandingRes] = await Promise.all([
+    const [teamsRes, matchesRes, courtsRes, refereeMembershipRes] = await Promise.all([
       supabase.from("teams").select("id, team_name, category, group_name, player_a_id, player_b_id").eq("tournament_id", id),
-      supabase.from("matches").select("id, round_name, match_number, status, winner_team, court_id, assigned_referee_id, referee_id_at_start, referee_name_at_start, scheduled_at, team_a, team_b, score_state, category, stage, group_name, bracket_round_index, bracket_slot_index, bracket_category, next_match_id, next_match_side, placeholder_a, placeholder_b, team_a_row:teams!matches_team_a_fkey(team_name, category), team_b_row:teams!matches_team_b_fkey(team_name, category)").eq("tournament_id", id).order("match_number", { ascending: true }),
+      supabase.from("matches").select("id, round_name, match_number, status, winner_team, court_id, court_order, assigned_referee_id, referee_id_at_start, referee_name_at_start, scheduled_at, team_a, team_b, score_state, category, stage, group_name, bracket_round_index, bracket_slot_index, bracket_category, next_match_id, next_match_side, placeholder_a, placeholder_b, team_a_row:teams!matches_team_a_fkey(team_name, category), team_b_row:teams!matches_team_b_fkey(team_name, category)").eq("tournament_id", id).order("match_number", { ascending: true }),
       supabase.from("courts").select("id, court_number, court_name, assigned_referee, is_active").eq("tournament_id", id).order("court_number", { ascending: true }),
-      supabase.from("event_branding").select("config").eq("tournament_id", id).maybeSingle(),
+      supabase.from("tournament_users").select("user_id").eq("tournament_id", id).eq("role", "referee"),
     ]);
-    displayMatchIds = readLiveDisplayMatchIds(brandingRes.data?.config);
     const teamsData = (teamsRes.data ?? []) as { id: string; team_name: string; category: string | null; group_name: string | null }[];
-    const teamsById = new Map(teamsData.map((team) => [team.id, team]));
     const activeAssignedCourts = (courtsRes.data ?? []).filter((court) => court.is_active && court.assigned_referee);
     const courtRefereeIds = [...new Set([
       ...activeAssignedCourts.map((court) => String(court.assigned_referee)),
+      ...(refereeMembershipRes.data ?? []).map((membership) => String(membership.user_id)),
       ...(matchesRes.data ?? []).map((match) => match.assigned_referee_id ? String(match.assigned_referee_id) : null).filter((value): value is string => Boolean(value)),
     ])];
     const courtRefereeRows = courtRefereeIds.length
@@ -555,6 +559,8 @@ let displayMatchIds: string[] = [];
       id: String(court.id), court_number: Number(court.court_number), court_name: String(court.court_name ?? `Court ${court.court_number}`),
       referee_name: validCourtReferees.get(String(court.assigned_referee))!,
     }));
+    const scheduleCourts = (courtsRes.data ?? []).filter((court) => court.is_active).map((court) => ({ id: String(court.id), name: String(court.court_name ?? `Court ${court.court_number}`) }));
+    const scheduleReferees = [...validCourtReferees.entries()].map(([refereeId, name]) => ({ id: refereeId, name }));
     const matchesData = (matchesRes.data ?? []) as {
       id: string;
       round_name: string | null;
@@ -564,6 +570,7 @@ let displayMatchIds: string[] = [];
       team_a: string | null;
       team_b: string | null;
       court_id: string | null;
+      court_order: number | null;
       assigned_referee_id: string | null;
       referee_id_at_start: string | null;
       referee_name_at_start: string | null;
@@ -593,6 +600,8 @@ let displayMatchIds: string[] = [];
         category: match.bracket_category ?? match.category ?? teamA?.category ?? teamB?.category ?? null,
         status: match.status,
         court_id: match.court_id,
+        court_order: match.court_order,
+        assigned_referee_id: match.assigned_referee_id,
         referee_id_at_start: match.referee_id_at_start,
         referee_name_at_start: match.referee_name_at_start,
         scheduled_at: match.scheduled_at,
@@ -657,32 +666,29 @@ let displayMatchIds: string[] = [];
         <div className="workspace-section-heading">
           <div><span className="section-overline">STANDINGS & BRACKET</span><h2>{title}</h2><p>{description}</p></div>
         </div>
-        {groupStandings.length > 0 && <GroupStageStandings tournamentId={id} groups={groupStandings} canEdit={profile.role !== "referee"} />}
-        <BracketGeneratorForm tournamentId={id} teams={teamsData} courts={bracketCourts} />
-        <TournamentBracketTree
-          matches={bracketMatches}
-          title={`${tournament.name} · Maindraw Bracket`}
-          subtitle="Peserta diambil dari kategori. Pemenang dan bye maju otomatis ke match berikutnya."
-          canManageDisplay={profile.role !== "referee"}
+        <TournamentStandingsBracketPanel
           tournamentId={id}
-          displayMatchIds={displayMatchIds}
+          groups={groupStandings}
+          bracketMatches={bracketMatches}
+          history={completedMatches.map((match): MatchHistoryEntry => {
+            const teamA = oneTeam(match.team_a_row);
+            const teamB = oneTeam(match.team_b_row);
+            const score = match.score_state ? normalizeScoreState(match.score_state) : createInitialScoreState();
+            const scoreText = score.sets.length ? score.sets.map((set) => `${set.a}-${set.b}`).join(", ") : `${score.currentSetGames.a}-${score.currentSetGames.b}`;
+            return {
+              id: match.id, number: match.match_number,
+              category: formatMatchCategoryTitle(match.match_number, teamA?.category ?? teamB?.category) || "Tanpa kategori",
+              round: match.round_name ?? "Match", teamA: teamA?.team_name ?? "Tim A", teamB: teamB?.team_name ?? "Tim B",
+              winner: match.winner_team ?? "Belum ditentukan", score: scoreText,
+              court: (match.court_id && scheduleCourts.find((court) => court.id === match.court_id)?.name) ?? "Court belum ditentukan",
+            };
+          })}
+          canManage={profile.role !== "referee"}
+          title={`${tournament.name} · Maindraw Bracket`}
+          scheduleCourts={scheduleCourts}
+          scheduleReferees={scheduleReferees}
+          knockoutTools={<BracketGeneratorForm tournamentId={id} teams={teamsData} courts={bracketCourts} />}
         />
-        {completedMatches.length === 0 ? (
-          <EmptyState
-            icon="⌁"
-            title="Belum ada hasil pertandingan selesai"
-            description="Selesaikan match dan catat winner_team untuk menampilkan rekap hasil turnamen."
-          />
-        ) : (
-          <div className="workspace-record-list">
-            {completedMatches.map((m) => (
-              <article className="workspace-record" key={m.id}>
-                <b>{formatMatchCategoryTitle(m.match_number, teamsById.get(m.team_a ?? "")?.category ?? teamsById.get(m.team_b ?? "")?.category)}</b>
-                <span>Winner: {m.winner_team}</span>
-              </article>
-            ))}
-          </div>
-        )}
         {teamsData.length > 0 && (
           <div className="notice">
             <span>i</span>

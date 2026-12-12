@@ -343,12 +343,18 @@
 .localStatus {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   padding-bottom: 9px;
   color: #b5c2b4;
   font-size: 10px;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  min-width: 0;
+  white-space: normal;
 }
+
+.localStatus .statusMessage { width: auto; height: auto; flex: 1 1 220px; border-radius: 0; background: transparent; box-shadow: none; }
+.localStatus button:disabled { opacity: .55; cursor: wait; }
 
 .localStatus > span,
 .previewDot {
@@ -814,6 +820,38 @@
   flex: 1;
   gap: 5px;
 }
+
+.assetNameInput {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid #303a33;
+  border-radius: 5px;
+  outline: none;
+  background: #111612;
+  color: #c8d1c6;
+  font: inherit;
+  font-size: 9px;
+}
+
+.assetNameInput:focus { border-color: #a9d35c; box-shadow: 0 0 0 2px #c7f36b20; }
+
+.sponsorActions {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.sponsorActions .fontReplaceButton {
+  min-width: 40px;
+  min-height: 27px;
+  padding: 0 6px;
+  font-size: 9px;
+}
+
+.sponsorActions .removeButton { min-height: 24px; color: #d49a8e; }
 
 .sponsorDetails b {
   overflow: hidden;

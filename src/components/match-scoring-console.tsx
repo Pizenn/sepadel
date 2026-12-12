@@ -2,11 +2,12 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { assignMatchCourtAction, deleteMatchAction, saveMatchScheduleAction, setLiveDisplayMatchesAction, updateMatchScoreAction } from "@/app/actions/matches";
+import { assignMatchCourtAction, deleteMatchAction, resetMatchesSimulationAction, saveMatchScheduleAction, setLiveDisplayMatchesAction, updateMatchScoreAction } from "@/app/actions/matches";
 import { MatchDurationBadge } from "@/components/match-duration-badge";
 import type { MatchTiming } from "@/lib/padel/timing";
 import { formatPointDisplay, formatSetsSummary, type MatchScoreState, type PointHistoryEntry } from "@/lib/padel/scoring";
 import { createClient } from "@/lib/supabase/client";
+import { formatBracketRoundLabel } from "@/lib/padel/bracket";
 
 export type ScoringMatchItem = {
   id: string;
@@ -15,6 +16,7 @@ export type ScoringMatchItem = {
   round_name: string | null;
   match_number: number | null;
   stage?: string | null;
+  bracket_round_index?: number | null;
   status: string;
   court_id: string | null;
   court_label: string;
@@ -47,7 +49,31 @@ function displayCategory(category: string | null | undefined) {
     women_35_plus: "Women's 35+",
     mixed_35_plus: "Mixed 35+",
   };
-  return labels[category] ?? category;
+  return labels[category] ?? category.replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function isKnockoutMatch(match: ScoringMatchItem) {
+  if (match.bracket_round_index !== null && match.bracket_round_index !== undefined) return true;
+  if (match.stage?.toLowerCase().includes("knockout")) return true;
+  return /round of \d+|quarter.?final|semi.?final|\bfinal\b|\d+ besar/i.test(match.round_name ?? "");
+}
+
+function bracketRoundLabel(match: ScoringMatchItem) {
+  if (match.round_name) return formatBracketRoundLabel(match.round_name);
+  if (match.bracket_round_index === null || match.bracket_round_index === undefined) return "Knockout";
+  const roundSize = 2 ** (match.bracket_round_index + 1);
+  return roundSize && roundSize > 2 ? `${roundSize} Besar` : "Final";
+}
+
+function bracketRoundTone(match: ScoringMatchItem) {
+  const label = bracketRoundLabel(match).toLocaleLowerCase("id");
+  if (label.includes("final") && !label.includes("semi") && !label.includes("perempat")) return "final";
+  if (label.includes("semi")) return "semifinal";
+  if (label.includes("perempat")) return "quarterfinal";
+  if (label.includes("16")) return "round16";
+  if (label.includes("32")) return "round32";
+  if (label.includes("8 besar")) return "round8";
+  return `round-${Math.max(0, match.bracket_round_index ?? 0) % 6}`;
 }
 
 export function MatchScoringConsole({
@@ -71,9 +97,14 @@ export function MatchScoringConsole({
   const [pending, startTransition] = useTransition();
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [groupFilter, setGroupFilter] = useState("all");
+  const [timezoneOffsetMinutes, setTimezoneOffsetMinutes] = useState(0);
   const router = useRouter();
   const searchParams = useSearchParams();
   const requestedMatchId = searchParams.get("match");
+
+  useEffect(() => {
+    setTimezoneOffsetMinutes(new Date().getTimezoneOffset());
+  }, []);
   const tournamentIdsKey = [...new Set(matches.map((match) => match.tournament_id))].join(",");
   const categoryOptions = [...new Set(matches.map((match) => match.category).filter((value): value is string => Boolean(value)))].sort();
   const groupOptions = [...new Set(matches
@@ -194,6 +225,15 @@ export function MatchScoringConsole({
 
   return (
     <>
+      {canManageSchedule && <div className="match-simulation-toolbar">
+        <div><b>Simulasi pertandingan</b><span>Reset mengembalikan skor dan hasil turnamen ini ke kondisi awal, tanpa mengubah jadwal, court, atau peserta.</span></div>
+        <form action={resetMatchesSimulationAction} onSubmit={(event) => {
+          if (!window.confirm("Reset semua skor dan hasil simulasi di turnamen ini? Jadwal, court, dan peserta tetap tersimpan.")) event.preventDefault();
+        }}>
+          <input type="hidden" name="tournament_id" value={matches[0].tournament_id} />
+          <button type="submit" className="match-reset-button" disabled={pending || matches.some((match) => match.status === "live" || match.status === "paused")}>↺ Reset semua skor</button>
+        </form>
+      </div>}
       <div className="match-list-filters">
         <label>
           <span>Kategori</span>
@@ -220,16 +260,22 @@ export function MatchScoringConsole({
         const matchCourts = courts.filter((c) => c.tournament_id === match.tournament_id);
 
         return (
-          <article id={`match-${match.id}`} key={match.id} className={`scoring-card status-${match.status}`}>
+          <article id={`match-${match.id}`} key={match.id} className={`scoring-card status-${match.status} ${isKnockoutMatch(match) ? `is-knockout-match round-tone-${bracketRoundTone(match)}` : "is-group-match"}`}>
             <header className="scoring-card-head match-card-heading">
               <div className="match-card-heading-main">
                 <div className="match-card-kicker">
-                  <span className="match-number-chip">Match #{match.court_order ?? match.match_number ?? "-"} · {match.court_label}</span>
+                  <span className="match-number-chip">Match #{match.match_number ?? "-"} · {match.court_label}</span>
+                  {isKnockoutMatch(match)
+                    ? <span className={`match-stage-chip knockout round-chip-${bracketRoundTone(match)}`}>KNOCKOUT · {bracketRoundLabel(match)}</span>
+                    : <span className="match-stage-chip group-stage">GROUP STAGE{match.group_name ? ` · GRUP ${match.group_name}` : ""}</span>}
                   {match.tournament_name && <span className="match-tournament-name">{match.tournament_name}</span>}
                   <span className={`match-pill ${match.status}`}>{match.status === "scheduled" ? "Terjadwal" : match.status === "live" ? "Live" : match.status === "completed" ? "Selesai" : match.status}</span>
                   {match.timing && <MatchDurationBadge timing={match.timing} />}
                 </div>
-                <h4 className="match-card-title">{displayCategory(match.category) ?? match.round_name ?? "Pertandingan"}{match.group_name ? <span> · Grup {match.group_name}</span> : null}</h4>
+                <div className="match-card-category-round">
+                  <span className="match-category-label">{displayCategory(match.category) ?? "Tanpa kategori"}</span>
+                  {match.group_name && <span className="match-group-label">Grup {match.group_name}</span>}
+                </div>
                 <div className="match-card-context">
                   {match.referee_label ? <span>Wasit: {match.referee_label}</span> : <span className="is-unassigned">Wasit belum dipilih</span>}
                   {match.scheduled_at && <span>{new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta" }).format(Date.parse(match.scheduled_at))} WIB</span>}
@@ -259,8 +305,8 @@ export function MatchScoringConsole({
                     && (!match.unavailable_referee_ids?.includes(referee.id) || referee.id === match.assigned_referee_id)).map((referee) => <option key={referee.id} value={referee.id}>{referee.label}</option>)}
                 </select></label>
                 <label className="match-schedule-field order-field"><span>Urutan</span><input type="number" name="court_order" min="1" max="999" defaultValue={match.court_order ?? match.match_number ?? 1} disabled={pending} /></label>
-                <label className="match-schedule-field time-field"><span>Tanggal & waktu</span><input aria-label="Tanggal dan waktu" type="datetime-local" name="scheduled_at" defaultValue={match.scheduled_at ? new Date(Date.parse(match.scheduled_at) - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : ""} disabled={pending} /></label>
-                <input type="hidden" name="timezone_offset_minutes" value={new Date().getTimezoneOffset()} />
+                <label className="match-schedule-field time-field"><span>Tanggal & waktu</span><input aria-label="Tanggal dan waktu" type="datetime-local" name="scheduled_at" defaultValue={match.scheduled_at ? new Date(Date.parse(match.scheduled_at) - new Date(Date.parse(match.scheduled_at)).getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : ""} disabled={pending} /></label>
+                <input type="hidden" name="timezone_offset_minutes" value={timezoneOffsetMinutes} />
                 <button type="submit" className="secondary-button schedule-save-button" disabled={pending}>{pending ? "Menyimpan…" : "Simpan jadwal"}</button>
               </form>
             )}
@@ -436,9 +482,9 @@ export function MatchScoringConsole({
         </header>
         <div className="completed-match-grid">
           {completedMatches.map((match) => (
-            <article className="completed-match-card" key={match.id}>
+            <article className={`completed-match-card ${isKnockoutMatch(match) ? `is-knockout-match round-tone-${bracketRoundTone(match)}` : "is-group-match"}`} key={match.id}>
               <header>
-                <div><span className="completed-match-kicker">{match.court_label} · Match #{match.court_order ?? match.match_number ?? "–"}</span><h4>{displayCategory(match.category) ?? match.round_name ?? "Pertandingan"}{match.group_name ? ` · Grup ${match.group_name}` : ""}</h4></div>
+                <div><span className="completed-match-kicker">{match.court_label} · Match #{match.match_number ?? "–"}</span>{isKnockoutMatch(match) ? <span className={`match-stage-chip knockout round-chip-${bracketRoundTone(match)}`}>KNOCKOUT · {bracketRoundLabel(match)}</span> : <span className="match-stage-chip group-stage">GROUP STAGE{match.group_name ? ` · GRUP ${match.group_name}` : ""}</span>}<h4>{displayCategory(match.category) ?? "Tanpa kategori"}{match.group_name ? ` · Grup ${match.group_name}` : ""}</h4></div>
                 <span className="completed-match-badge">MATCH COMPLETED</span>
               </header>
               <div className="completed-result-row"><span className={match.winner_team === match.team_a_name ? "is-match-winner" : ""}>{match.team_a_name}</span><b>{match.score ? formatSetsSummary(match.score) : "—"}</b></div>

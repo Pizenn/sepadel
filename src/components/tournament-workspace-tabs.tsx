@@ -20,6 +20,8 @@ export function TournamentWorkspaceTabs({
         <Link
           key={key}
           href={key === "overview" ? base : `${base}/${key}`}
+          // Keep the shared route shell warm without starting a full server
+          // render for every tournament section before the user opens it.
           prefetch="auto"
           aria-current={active === key ? "page" : undefined}
           className={active === key ? "active" : ""}

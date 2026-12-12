@@ -67,7 +67,7 @@ type SponsorAsset = {
   id: string;
   name: string;
   url: string;
-  mediaType?: "image" | "video";
+  mediaType?: "image" | "video" | "animated";
   position: SponsorPosition;
 };
 
@@ -234,12 +234,21 @@ export function createDefaultBrandingConfig(eventName = ""): EditorConfig {
 
 function normalizeSavedConfig(saved: Partial<EditorConfig>): EditorConfig {
   const usesOriginalDefaults = (saved.primaryColor === "#C7F36B" && saved.secondaryColor === "#213022" && saved.backgroundColor === "#101512") || (saved.primaryColor === "#FF6B70" && saved.secondaryColor === "#141735" && saved.backgroundColor === "#090B20");
-  const savedElements = saved.layoutElements ?? BASE_CONFIG.layoutElements;
-  const deletedLayerIds = saved.deletedLayerIds ?? [];
+  const uniqueById = <T extends { id: string }>(items: T[]) => [...new Map(items.filter((item) => Boolean(item.id)).map((item) => [item.id, item])).values()];
+  const savedElements = uniqueById(saved.layoutElements ?? BASE_CONFIG.layoutElements);
+  const deletedLayerIds = [...new Set(saved.deletedLayerIds ?? [])];
   const deletedIds = new Set(deletedLayerIds);
   const upgradeTemplate = !savedElements.some((element) => element.id === "partner-panel");
-  const sponsors = saved.sponsors?.map((sponsor) => ({ ...sponsor, position: upgradeTemplate ? "partner-rail" as const : sponsor.position })) ?? BASE_CONFIG.sponsors;
-  const layoutElements = (upgradeTennisScoreboardLayout(upgradeBroadcastLayout(savedElements as unknown as Array<Record<string, unknown>>, saved.layout ?? "grid", sponsors.map((sponsor) => sponsor.id))) as unknown as VisualElement[]).filter((element) => !deletedIds.has(element.id));
+  const sponsors = uniqueById((saved.sponsors ?? BASE_CONFIG.sponsors).map((sponsor) => ({ ...sponsor, position: upgradeTemplate ? "partner-rail" as const : sponsor.position })));
+  let layoutElements = uniqueById(upgradeTennisScoreboardLayout(upgradeBroadcastLayout(savedElements as unknown as Array<Record<string, unknown>>, saved.layout ?? "grid", sponsors.map((sponsor) => sponsor.id))) as unknown as VisualElement[])
+    .filter((element) => !deletedIds.has(element.id))
+    .filter((element) => element.type !== "sponsor" || sponsors.some((sponsor) => sponsor.id === (element.assetId ?? element.id.replace(/^sponsor-/, ""))));
+  const defaultSponsorLayers = createDefaultLayout(saved.layout ?? "grid", sponsors);
+  const missingSponsorLayers = sponsors
+    .filter((sponsor) => !deletedIds.has(`sponsor-${sponsor.id}`) && !layoutElements.some((element) => element.id === `sponsor-${sponsor.id}`))
+    .map((sponsor) => defaultSponsorLayers.find((element) => element.id === `sponsor-${sponsor.id}`))
+    .filter((element): element is VisualElement => Boolean(element));
+  if (missingSponsorLayers.length) layoutElements = [...layoutElements, ...missingSponsorLayers];
   for (const element of layoutElements) {
     if (element.type === "match-timer") {
       element.visible = true;
@@ -291,6 +300,10 @@ const FONT_MIME_TYPES: Record<string, string[]> = {
   otf: ["font/otf", "application/x-font-opentype", "application/vnd.ms-opentype"],
 };
 const GENERIC_FONT_MIME_TYPES = ["", "application/octet-stream", "application/x-font"];
+
+function isAnimatedAsset(source: string | null | undefined) {
+  return /\.(?:gif|apng|webp|avif)(?:[?#].*)?$/i.test(source ?? "");
+}
 
 function validateFontFile(file: File) {
   const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
@@ -365,14 +378,13 @@ export function BrandingStudioEditor({
     viewportWidth: number;
     viewportHeight: number;
   } | null>(null);
-  const sponsorCounter = useRef(0);
 
   const selectedTournament = tournaments.find((tournament) => tournament.id === selectedTournamentId);
   const config = selectedTournamentId ? configs[selectedTournamentId] ?? BASE_CONFIG : BASE_CONFIG;
   const imageSources = useMemo(
     () => [
-      ...[config.backgroundImage, config.eventLogo].filter((value): value is string => Boolean(value)).map((src) => ({ src, video: false })),
-      ...config.sponsors.map((sponsor) => ({ src: sponsor.url, video: sponsor.mediaType === "video" })),
+      ...[config.backgroundImage, config.eventLogo].filter((value): value is string => Boolean(value)).map((src) => ({ src, video: false, animated: isAnimatedAsset(src) })),
+      ...config.sponsors.map((sponsor) => ({ src: sponsor.url, video: sponsor.mediaType === "video", animated: sponsor.mediaType === "animated" || isAnimatedAsset(sponsor.url) })),
     ],
     [config.backgroundImage, config.eventLogo, config.sponsors],
   );
@@ -437,14 +449,46 @@ export function BrandingStudioEditor({
     });
   }
 
+  async function loadSavedConfig(tournamentId = selectedTournamentId) {
+    if (!tournamentId || isLoadingSavedConfig || isSavingConfig || isUploadingAsset) return;
+    setIsLoadingSavedConfig(true);
+    setPersistStatus("Memuat layout tersimpan dari server…");
+    try {
+      const result = await loadBrandingConfigAction(tournamentId);
+      if (!result.ok || !result.configJson) {
+        setPersistStatus(result.message);
+        return;
+      }
+      const parsed = JSON.parse(result.configJson) as Partial<EditorConfig>;
+      const loaded = normalizeSavedConfig(parsed);
+      loaded.fonts = parsed.fonts?.map((font) => ({ ...font, status: "ready", error: null })) ?? [];
+      setConfigs((current) => ({ ...current, [tournamentId]: loaded }));
+      if (selectedTournamentId === tournamentId) {
+        setSelectedElementIds([]);
+        setUndoHistory([]);
+        setRedoHistory([]);
+      }
+      setPersistStatus(`${result.message} Layout server aktif di preview.`);
+    } catch {
+      setPersistStatus("Layout tersimpan gagal dibaca. Coba muat ulang atau periksa format konfigurasi.");
+    } finally {
+      setIsLoadingSavedConfig(false);
+    }
+  }
+
   useEffect(() => {
     if (!selectedTournamentId) return;
     let cancelled = false;
     void loadBrandingConfigAction(selectedTournamentId).then((result) => {
-      if (cancelled || !result.ok || !result.configJson) return;
+      if (cancelled) return;
+      if (!result.ok || !result.configJson) {
+        setPersistStatus(result.message);
+        return;
+      }
       try {
         const parsed = JSON.parse(result.configJson) as Partial<EditorConfig>;
         setConfigs((current) => current[selectedTournamentId] ? current : { ...current, [selectedTournamentId]: normalizeSavedConfig(parsed) });
+        setPersistStatus(result.message);
       } catch {
         setPersistStatus("Konfigurasi tersimpan tidak dapat dibaca.");
       }
@@ -846,24 +890,63 @@ export function BrandingStudioEditor({
     }
   }
 
+  async function replaceSponsorAsset(id: string, file?: File) {
+    if (!file || !selectedTournamentId) return;
+    const tournamentId = selectedTournamentId;
+    const previewUrl = createObjectUrl(file);
+    const mediaType = file.type.startsWith("video/") || /\.(?:mp4|webm)$/i.test(file.name)
+      ? "video" as const
+      : isAnimatedAsset(file.name) || file.type === "image/apng" ? "animated" as const : "image" as const;
+    const previousSponsor = config.sponsors.find((item) => item.id === id);
+    updateTournamentConfig(tournamentId, (current) => ({
+      ...current,
+      sponsors: current.sponsors.map((item) => item.id === id ? { ...item, url: previewUrl, mediaType } : item),
+    }));
+    setIsUploadingAsset(true);
+    try {
+      const savedUrl = await uploadBrandingAsset(file, tournamentId, "images");
+      updateTournamentConfig(tournamentId, (current) => ({
+        ...current,
+        sponsors: current.sponsors.map((item) => item.id === id && item.url === previewUrl ? { ...item, url: savedUrl } : item),
+      }));
+      revokeObjectUrl(previewUrl);
+    } catch (error) {
+      updateTournamentConfig(tournamentId, (current) => ({
+        ...current,
+        sponsors: current.sponsors.map((item) => item.id === id && item.url === previewUrl ? { ...item, url: previousSponsor?.url ?? item.url, mediaType: previousSponsor?.mediaType ?? mediaType } : item),
+      }));
+      revokeObjectUrl(previewUrl);
+      const message = error instanceof Error ? error.message : "Asset gagal diganti.";
+      setFontError(message);
+      setPersistStatus(message);
+    } finally {
+      setIsUploadingAsset(false);
+    }
+  }
+
   function addSponsors(files: FileList | null, position: SponsorPosition = "partner-rail") {
     if (!files?.length) return;
+    const tournamentId = selectedTournamentId;
     const additions = Array.from(files).map((file) => ({
-      id: `sponsor-${sponsorCounter.current++}`,
+      id: crypto.randomUUID(),
       name: file.name,
       url: createObjectUrl(file),
-      mediaType: file.type === "video/mp4" || file.name.toLowerCase().endsWith(".mp4") ? "video" as const : "image" as const,
+      mediaType: file.type.startsWith("video/") || /\.(?:mp4|webm)$/i.test(file.name)
+        ? "video" as const
+        : isAnimatedAsset(file.name) || file.type === "image/apng" ? "animated" as const : "image" as const,
       position,
     }));
-    const sponsors = [...config.sponsors, ...additions];
-    const addedLayers = createDefaultLayout(config.layout, sponsors).filter((element) => additions.some((sponsor) => element.id === `sponsor-${sponsor.id}`));
-    updateConfig({ sponsors, layoutElements: [...config.layoutElements, ...addedLayers] });
+    updateTournamentConfig(tournamentId, (current) => {
+      const sponsors = [...current.sponsors, ...additions];
+      const addedLayers = createDefaultLayout(current.layout, sponsors).filter((element) => additions.some((sponsor) => element.id === `sponsor-${sponsor.id}`));
+      return { ...current, sponsors, layoutElements: [...current.layoutElements, ...addedLayers] };
+    });
     setIsUploadingAsset(true);
     void Promise.all(Array.from(files).map(async (file, index) => {
       const sponsor = additions[index];
       try {
-        const savedUrl = await uploadBrandingAsset(file, selectedTournamentId, "images");
-        updateTournamentConfig(selectedTournamentId, (current) => ({ ...current, sponsors: current.sponsors.map((item) => item.id === sponsor.id ? { ...item, url: savedUrl } : item) }));
+        const savedUrl = await uploadBrandingAsset(file, tournamentId, "images");
+        updateTournamentConfig(tournamentId, (current) => ({ ...current, sponsors: current.sponsors.map((item) => item.id === sponsor.id ? { ...item, url: savedUrl } : item) }));
         revokeObjectUrl(sponsor.url);
       } catch (error) {
         const message = error instanceof Error ? error.message : `Sponsor ${file.name} gagal disimpan.`;
@@ -874,8 +957,10 @@ export function BrandingStudioEditor({
   }
 
   function updateSponsor(id: string, patch: Partial<SponsorAsset>) {
+    const currentSponsor = config.sponsors.find((sponsor) => sponsor.id === id);
+    const positionChanged = patch.position !== undefined && patch.position !== currentSponsor?.position;
     const sponsors = config.sponsors.map((sponsor) => sponsor.id === id ? { ...sponsor, ...patch } : sponsor);
-    const defaultLayer = createDefaultLayout(config.layout, sponsors).find((element) => element.id === `sponsor-${id}`);
+    const defaultLayer = positionChanged ? createDefaultLayout(config.layout, sponsors).find((element) => element.id === `sponsor-${id}`) : null;
     updateConfig({
       sponsors,
       layoutElements: config.layoutElements.map((element) => element.id === `sponsor-${id}` && defaultLayer
@@ -1198,8 +1283,18 @@ export function BrandingStudioEditor({
           player.autoplay = true;
           player.playsInline = true;
           player.preload = "auto";
-          player.oncanplay = () => { imageCache.current.set(src, player); imageLoads.current.delete(src); void player.play().catch(() => undefined); resolve(); };
-          player.onerror = () => { imageLoads.current.delete(src); resolve(); };
+          const finish = () => { imageLoads.current.delete(src); resolve(); };
+          player.addEventListener("canplay", () => {
+            imageCache.current.set(src, player);
+            // `canplay` may fire again after buffering. Start this persistent
+            // player only once so a loop does not get repeatedly restarted.
+            if (!player.dataset.sepadelStarted) {
+              player.dataset.sepadelStarted = "true";
+              void player.play().catch(() => undefined);
+            }
+            finish();
+          }, { once: true });
+          player.addEventListener("error", finish, { once: true });
           player.src = src;
           player.load();
         } else {
@@ -1235,12 +1330,26 @@ export function BrandingStudioEditor({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !selectedTournament) return;
-    const hasVideo = config.sponsors.some((sponsor) => sponsor.mediaType === "video");
-    const timer = window.setInterval(() => {
-      renderEventDisplayCanvas(canvas, config, selectedTournament.name, imageCache.current, liveCourts, Date.now());
-    }, hasVideo ? 34 : 1000);
-    return () => window.clearInterval(timer);
-  }, [config, selectedTournament, liveCourts]);
+    const hasAnimation = imageSources.some(({ video, animated }) => video || animated);
+    if (!hasAnimation) {
+      const timer = window.setInterval(() => {
+        renderEventDisplayCanvas(canvas, config, selectedTournament.name, imageCache.current, liveCourts, Date.now());
+      }, 1000);
+      return () => window.clearInterval(timer);
+    }
+
+    let frame = 0;
+    let lastUpdate = 0;
+    const draw = (now: number) => {
+      if (now - lastUpdate >= 34) {
+        lastUpdate = now;
+        renderEventDisplayCanvas(canvas, config, selectedTournament.name, imageCache.current, liveCourts, Date.now());
+      }
+      frame = window.requestAnimationFrame(draw);
+    };
+    frame = window.requestAnimationFrame(draw);
+    return () => window.cancelAnimationFrame(frame);
+  }, [config, imageSources, selectedTournament, liveCourts]);
 
   if (!tournaments.length) {
     return (
@@ -1267,41 +1376,20 @@ export function BrandingStudioEditor({
       <div className={styles.editorTopline}>
         <label className={styles.tournamentPicker}>
           <span>EVENT AKTIF</span>
-          <select value={selectedTournamentId} onChange={(event) => { setIsLoadingSavedConfig(true); setSelectedTournamentId(event.target.value); setSelectedElementIds([]); setUndoHistory([]); setRedoHistory([]); }}>
+          <select value={selectedTournamentId} disabled={isLoadingSavedConfig || isSavingConfig || isUploadingAsset} onChange={(event) => { setIsLoadingSavedConfig(true); setPersistStatus(null); setSelectedTournamentId(event.target.value); setSelectedElementIds([]); setUndoHistory([]); setRedoHistory([]); }}>
             {tournaments.map((tournament) => <option key={tournament.id} value={tournament.id}>{tournament.name} · {tournament.status.replaceAll("_", " ")}</option>)}
           </select>
         </label>
         <div className={styles.localStatus}>
-          <span /> {persistStatus ?? "Preview lokal · simpan ke turnamen aktif"}
+          <span />
+          <span className={styles.statusMessage}>{persistStatus ?? "Preview lokal · simpan ke turnamen aktif"}</span>
           <button
             type="button"
             className={styles.resetButton}
             disabled={!selectedTournamentId || isSavingConfig || isUploadingAsset || isLoadingSavedConfig}
-            onClick={saveCurrentConfig}
+            onClick={() => void loadSavedConfig()}
           >
-            {isUploadingAsset ? "Menyimpan aset…" : isSavingConfig ? "Menyimpan…" : "Simpan Config"}
-          </button>
-          <button
-            type="button"
-            className={styles.resetButton}
-            disabled={!selectedTournamentId || isSavingConfig}
-            onClick={() => {
-              startPersistTransition(async () => {
-                const res = await loadBrandingConfigAction(selectedTournamentId);
-                if (res.ok && res.configJson) {
-                  try {
-                    const parsed = JSON.parse(res.configJson) as Partial<EditorConfig>;
-                    updateConfig({ ...normalizeSavedConfig(parsed), fonts: parsed.fonts?.map((font) => ({ ...font, status: "ready", error: null })) ?? config.fonts });
-                  } catch {
-                    setPersistStatus("Gagal membaca format konfigurasi tersimpan.");
-                    return;
-                  }
-                }
-                setPersistStatus(res.message);
-              });
-            }}
-          >
-            Muat Tersimpan
+            {isLoadingSavedConfig ? "Memuat…" : "Muat dari server"}
           </button>
         </div>
       </div>
@@ -1327,7 +1415,7 @@ export function BrandingStudioEditor({
             <label className={styles.fieldLabel} htmlFor="event-logo">Logo event</label>
             <div className={styles.uploadRow}>
               <label className={styles.fileButton} htmlFor="event-logo">{config.eventLogo ? "Ganti logo" : "Pilih logo"}</label>
-              <input id="event-logo" className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { setUploadedImage("eventLogo", event.target.files?.[0]); event.currentTarget.value = ""; }} />
+              <input id="event-logo" className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/gif,image/apng,image/webp,image/avif,image/svg+xml,.apng,.avif" onChange={(event) => { setUploadedImage("eventLogo", event.target.files?.[0]); event.currentTarget.value = ""; }} />
               <span className={styles.uploadHint}>{config.eventLogo ? "Logo tampil di canvas" : "PNG, JPG, SVG, WebP"}</span>
               {config.eventLogo && <button type="button" className={styles.removeButton} onClick={() => { revokeObjectUrl(config.eventLogo); updateConfig({ eventLogo: null }); }}>Hapus</button>}
             </div>
@@ -1367,7 +1455,7 @@ export function BrandingStudioEditor({
             <label className={styles.fieldLabel} htmlFor="background-image">Background image <span className={styles.optional}>opsional</span></label>
             <div className={styles.uploadRow}>
               <label className={styles.fileButton} htmlFor="background-image">{config.backgroundImage ? "Ganti image" : "Pilih image"}</label>
-              <input id="background-image" className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setUploadedImage("backgroundImage", event.target.files?.[0]); event.currentTarget.value = ""; }} />
+              <input id="background-image" className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/gif,image/apng,image/webp,image/avif,.apng,.avif" onChange={(event) => { setUploadedImage("backgroundImage", event.target.files?.[0]); event.currentTarget.value = ""; }} />
               <span className={styles.uploadHint}>{config.backgroundImage ? "Image lokal aktif" : "JPG, PNG, WebP"}</span>
               {config.backgroundImage && <button type="button" className={styles.removeButton} onClick={() => { revokeObjectUrl(config.backgroundImage); updateConfig({ backgroundImage: null }); }}>Hapus</button>}
             </div>
@@ -1391,8 +1479,8 @@ export function BrandingStudioEditor({
 
           <section className={styles.controlGroup}>
             <div className={styles.groupTitleRow}><h3><span>05</span> Sponsor & video</h3><label className={styles.addSponsorButton} htmlFor="sponsor-files">＋ Tambah media</label></div>
-              <input id="sponsor-files" className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml,video/mp4,.mp4" multiple onChange={(event) => { addSponsors(event.target.files); event.currentTarget.value = ""; }} />
-            {config.sponsors.length === 0 ? <p className={styles.sponsorEmpty}>Upload logo atau video MP4 sponsor untuk menambahkannya ke preview.</p> : <div className={styles.sponsorList}>{config.sponsors.map((sponsor) => <article key={sponsor.id} className={styles.sponsorItem}><div className={styles.sponsorThumb}>{sponsor.mediaType === "video" ? <video src={sponsor.url} muted autoPlay loop playsInline /> : <NextImage src={sponsor.url} alt="" width={42} height={42} unoptimized />}</div><div className={styles.sponsorDetails}><b title={sponsor.name}>{sponsor.name}</b><select aria-label={`Posisi sponsor ${sponsor.name}`} value={sponsor.position} onChange={(event) => updateSponsor(sponsor.id, { position: event.target.value as SponsorPosition })}>{SPONSOR_POSITIONS.map((position) => <option key={position.value} value={position.value}>{position.label}</option>)}</select></div><button type="button" className={styles.removeButton} aria-label={`Hapus ${sponsor.name}`} onClick={() => removeSponsor(sponsor)}>×</button></article>)}</div>}
+              <input id="sponsor-files" className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/gif,image/apng,image/webp,image/avif,image/svg+xml,video/mp4,video/webm,.apng,.avif,.mp4,.webm" multiple disabled={isUploadingAsset} onChange={(event) => { addSponsors(event.target.files); event.currentTarget.value = ""; }} />
+            {config.sponsors.length === 0 ? <p className={styles.sponsorEmpty}>Upload logo, GIF, gambar animasi, atau video MP4/WebM untuk preview.</p> : <div className={styles.sponsorList}>{config.sponsors.map((sponsor) => <article key={sponsor.id} className={styles.sponsorItem}><div className={styles.sponsorThumb}>{sponsor.mediaType === "video" ? <video src={sponsor.url} muted autoPlay loop playsInline /> : <NextImage src={sponsor.url} alt="" width={42} height={42} unoptimized />}</div><div className={styles.sponsorDetails}><input className={styles.assetNameInput} aria-label={`Nama aset ${sponsor.name}`} value={sponsor.name} maxLength={60} disabled={isUploadingAsset} onChange={(event) => updateSponsor(sponsor.id, { name: event.target.value })} /><select aria-label={`Posisi sponsor ${sponsor.name}`} value={sponsor.position} disabled={isUploadingAsset} onChange={(event) => updateSponsor(sponsor.id, { position: event.target.value as SponsorPosition })}>{SPONSOR_POSITIONS.map((position) => <option key={position.value} value={position.value}>{position.label}</option>)}</select></div><div className={styles.sponsorActions}><label className={styles.fontReplaceButton} htmlFor={`replace-sponsor-${sponsor.id}`}>Ganti</label><input id={`replace-sponsor-${sponsor.id}`} className={styles.hiddenInput} type="file" accept="image/png,image/jpeg,image/gif,image/apng,image/webp,image/avif,image/svg+xml,video/mp4,video/webm,.apng,.avif,.mp4,.webm" disabled={isUploadingAsset} onChange={(event) => { void replaceSponsorAsset(sponsor.id, event.target.files?.[0]); event.currentTarget.value = ""; }} /><button type="button" className={styles.removeButton} aria-label={`Hapus ${sponsor.name}`} disabled={isUploadingAsset} onClick={() => removeSponsor(sponsor)}>Hapus</button></div></article>)}</div>}
           </section>
 
           <section className={styles.controlGroup}>

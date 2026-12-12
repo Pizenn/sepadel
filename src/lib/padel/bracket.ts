@@ -7,6 +7,9 @@ export type BracketNodeMatch = {
   category: string | null;
   status: string;
   court_label: string;
+  court_id: string | null;
+  court_order: number | null;
+  assigned_referee_id: string | null;
   referee_label: string | null;
   scheduled_at: string | null;
   team_a_name: string;
@@ -27,6 +30,19 @@ export type BracketRoundColumn = {
   roundTitle: string;
   matches: BracketNodeMatch[];
 };
+
+export function formatBracketRoundLabel(value: string | null | undefined): string {
+  const title = String(value ?? "").trim();
+  const normalized = title.replace(/\s+#\d+$/, "").trim().toLowerCase();
+  if (normalized === "round of 16") return "16 Besar";
+  if (normalized === "quarterfinal" || normalized === "quarterfinals") return "Perempat Final";
+  if (normalized === "semifinal" || normalized === "semifinals") return "Semifinal";
+  if (normalized === "final") return "Final";
+  const numberedRound = normalized.match(/^round of (\d+)$/);
+  if (numberedRound) return `${numberedRound[1]} Besar`;
+  if (normalized.startsWith("group ")) return `Grup ${title.slice(6)}`;
+  return title;
+}
 
 export function groupBracketRounds(matches: BracketNodeMatch[]): BracketRoundColumn[] {
   const byRound = new Map<number, BracketNodeMatch[]>();
@@ -57,6 +73,8 @@ export function buildBracketNodeMatches(
     category?: string | null;
     status: string;
     court_id: string | null;
+    court_order?: number | null;
+    assigned_referee_id?: string | null;
     referee_name_at_start?: string | null;
     referee_label?: string | null;
     scheduled_at?: string | null;
@@ -115,6 +133,9 @@ export function buildBracketNodeMatches(
       category: m.category ?? null,
       status: m.status,
       court_label: (m.court_id && courtMap.get(m.court_id)) || "TBD",
+      court_id: m.court_id,
+      court_order: m.court_order ?? null,
+      assigned_referee_id: m.assigned_referee_id ?? null,
       referee_label: m.referee_name_at_start ?? m.referee_label ?? (m.court_id ? refereeMap.get(m.court_id) ?? null : null),
       scheduled_at: m.scheduled_at ?? null,
       team_a_name: m.team_a_name || m.placeholder_a || "BYE",

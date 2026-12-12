@@ -13,16 +13,19 @@ export type BrandingPersistResult = {
   configJson?: string;
 };
 
-function layoutFingerprint(value: unknown): string | null {
+function canonicalConfigFingerprint(value: unknown): string | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const canonicalize = (item: unknown): unknown => {
+    if (Array.isArray(item)) return item.map(canonicalize);
+    if (!item || typeof item !== "object") return item;
+    return Object.fromEntries(Object.entries(item as Record<string, unknown>)
+      .filter(([key]) => key !== "displayControl")
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, nested]) => [key, canonicalize(nested)]));
+  };
   const config = value as Record<string, unknown>;
-  if (!Array.isArray(config.layoutElements)) return null;
-  const elements = config.layoutElements as Array<Record<string, unknown>>;
-  return JSON.stringify({
-    width: config.width,
-    height: config.height,
-    layout: elements.map((element) => [element.id, element.x, element.y, element.width, element.height, element.zIndex, element.rotation, element.visible]),
-  });
+  if (!Array.isArray(config.layoutElements) || !Array.isArray(config.sponsors)) return null;
+  return JSON.stringify(canonicalize(config));
 }
 
 export async function saveBrandingConfigAction(
@@ -63,7 +66,11 @@ export async function saveBrandingConfigAction(
     return { ok: false, message: "Format JSON konfigurasi tidak valid." };
   }
 
-  const { data: existingBranding } = await supabase.from("event_branding").select("config").eq("tournament_id", tournamentId).maybeSingle();
+  const { data: existingBranding, error: readError } = await supabase.from("event_branding").select("config").eq("tournament_id", tournamentId).maybeSingle();
+  if (readError) {
+    console.error("Read event_branding before save failed:", readError.code, readError.message);
+    return { ok: false, message: `Konfigurasi server tidak dapat dibaca sebelum menyimpan (${readError.code ?? "RLS/schema"}).` };
+  }
   const mergedConfig = withLiveDisplayMatchIds(parsed, readLiveDisplayMatchIds(existingBranding?.config));
 
   const { data: savedBranding, error } = await supabase.from("event_branding").upsert(
@@ -83,16 +90,16 @@ export async function saveBrandingConfigAction(
     };
   }
 
-  const submittedLayout = layoutFingerprint(parsed);
-  const persistedLayout = layoutFingerprint(savedBranding?.config);
-  if (!submittedLayout || !persistedLayout || submittedLayout !== persistedLayout) {
-    console.error("Saved event_branding layout did not match submitted layout", tournamentId);
-    return { ok: false, message: "Konfigurasi tersimpan tidak cocok dengan preview. Coba simpan lagi; layar belum dibuka." };
+  const submittedConfig = canonicalConfigFingerprint(parsed);
+  const persistedConfig = canonicalConfigFingerprint(savedBranding?.config);
+  if (!submittedConfig || !persistedConfig || submittedConfig !== persistedConfig) {
+    console.error("Saved event_branding config did not match submitted config", tournamentId);
+    return { ok: false, message: "Layout tersimpan berbeda dari preview (termasuk asset/layer). Coba simpan lagi; layar belum dibuka." };
   }
 
   revalidatePath("/branding-studio");
   revalidatePath("/live-display");
-  return { ok: true, message: "Konfigurasi Branding Studio tersimpan ke Supabase." };
+  return { ok: true, message: `Konfigurasi dan ${Array.isArray((savedBranding?.config as Record<string, unknown> | null)?.layoutElements) ? ((savedBranding?.config as Record<string, unknown>).layoutElements as unknown[]).length : 0} layer sudah diverifikasi tersimpan di Supabase.` };
 }
 
 export async function loadBrandingConfigAction(tournamentId: string): Promise<BrandingPersistResult> {

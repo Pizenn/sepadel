@@ -233,17 +233,23 @@ export function AddRefereeForm({
 export function ScheduleMatchForm({
   tournamentId,
   nextMatchNumber,
+  nextCourtOrderById,
   courts,
+  referees,
   teams,
   isDemo,
 }: {
   tournamentId: string;
   nextMatchNumber: number;
+  nextCourtOrderById: Record<string, number>;
   courts: { id: string; court_number: number; court_name: string | null }[];
+  referees: { id: string; full_name: string }[];
   teams: {
     id: string;
     team_name: string;
     category?: string | null;
+    group_name?: string | null;
+    player_names?: string;
     player_a_id?: string | null;
     player_b_id?: string | null;
   }[];
@@ -252,12 +258,20 @@ export function ScheduleMatchForm({
   const [state, formAction, pending] = useActionState(createMatchAction, initialFeedback);
   const [participantFormat, setParticipantFormat] = useState<"solo" | "team">("team");
   const [selectedCategory, setSelectedCategory] = useState("");
+  const [roundName, setRoundName] = useState("Group Stage");
+  const [selectedCourt, setSelectedCourt] = useState(courts[0]?.id ?? "");
+  const [courtOrder, setCourtOrder] = useState(nextCourtOrderById[courts[0]?.id ?? ""] ?? 1);
+  const [matchNumber, setMatchNumber] = useState(nextMatchNumber);
   const [selectedTeamA, setSelectedTeamA] = useState("");
   const [selectedTeamB, setSelectedTeamB] = useState("");
+  const [teamSearchA, setTeamSearchA] = useState("");
+  const [teamSearchB, setTeamSearchB] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
   const timezoneOffsetRef = useRef<HTMLInputElement>(null);
   const scheduledAtRef = useRef<HTMLInputElement>(null);
   useRefreshOnSave(state.savedAt);
+
+  useEffect(() => setMatchNumber(nextMatchNumber), [nextMatchNumber]);
 
   useEffect(() => {
     if (state.success) {
@@ -265,8 +279,12 @@ export function ScheduleMatchForm({
       startTransition(() => {
         setSelectedCategory("");
         setParticipantFormat("team");
+        setRoundName("Group Stage");
         setSelectedTeamA("");
         setSelectedTeamB("");
+        setTeamSearchA("");
+        setTeamSearchB("");
+        setMatchNumber(nextMatchNumber + 1);
       });
     }
   }, [state.success, state.savedAt]);
@@ -302,6 +320,15 @@ export function ScheduleMatchForm({
   const teamsInFormat = teams.filter(matchesFormat);
   const categories = Array.from(new Set(teamsInFormat.map((team) => categoryKey(team.category))));
   const teamsInCategory = teamsInFormat.filter((team) => categoryKey(team.category) === selectedCategory);
+  const teamSearchLabel = (team: (typeof teams)[number]) => [team.player_names || team.team_name, team.group_name ? `Grup ${team.group_name}` : null].filter(Boolean).join(" · ");
+  const teamMatchesSearch = (team: (typeof teams)[number], search: string) => {
+    const query = search.trim().toLocaleLowerCase("id-ID");
+    return !query || `${team.team_name} ${team.player_names ?? ""} ${team.group_name ?? ""}`.toLocaleLowerCase("id-ID").includes(query);
+  };
+  const searchResultsA = teamsInCategory.filter((team) => team.id !== selectedTeamB && teamMatchesSearch(team, teamSearchA)).slice(0, 8);
+  const searchResultsB = teamsInCategory.filter((team) => team.id !== selectedTeamA && teamMatchesSearch(team, teamSearchB)).slice(0, 8);
+  const selectedA = teams.find((team) => team.id === selectedTeamA);
+  const selectedB = teams.find((team) => team.id === selectedTeamB);
 
   return (
     <form
@@ -309,6 +336,7 @@ export function ScheduleMatchForm({
       action={formAction}
       className="match-schedule-form"
       onSubmit={() => {
+        if (!selectedTeamA || !selectedTeamB) return;
         if (timezoneOffsetRef.current) timezoneOffsetRef.current.value = String(new Date().getTimezoneOffset());
         const date = formRef.current?.elements.namedItem("scheduled_date");
         const time = formRef.current?.elements.namedItem("scheduled_time");
@@ -318,10 +346,20 @@ export function ScheduleMatchForm({
       }}
     >
       <input type="hidden" name="tournament_id" value={tournamentId} />
-      <input type="hidden" name="round_name" value="Group Stage" />
       <input ref={scheduledAtRef} type="hidden" name="scheduled_at" />
       <input ref={timezoneOffsetRef} type="hidden" name="timezone_offset_minutes" value="0" />
       <div className="match-schedule-grid">
+        <label className="schedule-format-field">
+          <span>Babak</span>
+          <select name="round_name" value={roundName} onChange={(event) => setRoundName(event.target.value)} required disabled={pending}>
+            <option value="Group Stage">Group Stage</option>
+            <option value="Round of 16">16 Besar</option>
+            <option value="Quarterfinal">Perempat Final</option>
+            <option value="Semifinal">Semifinal</option>
+            <option value="Final">Final</option>
+            <option value="Third Place">Perebutan Juara 3</option>
+          </select>
+        </label>
         <label className="schedule-format-field">
           <span>Format peserta</span>
           <select name="participant_format" value={participantFormat} onChange={(event) => {
@@ -329,6 +367,8 @@ export function ScheduleMatchForm({
             setSelectedCategory("");
             setSelectedTeamA("");
             setSelectedTeamB("");
+            setTeamSearchA("");
+            setTeamSearchB("");
           }} required disabled={pending}>
             <option value="team">Team · 2 pemain</option>
             <option value="solo">Solo · 1 pemain</option>
@@ -349,11 +389,14 @@ export function ScheduleMatchForm({
         </label>
         <label className="schedule-number-field">
           <span>Match #</span>
-          <input name="match_number" type="number" min={1} max={999} defaultValue={nextMatchNumber} required disabled={pending} />
+          <input name="match_number" type="number" min={1} max={999} value={matchNumber} onChange={(event) => setMatchNumber(Number(event.target.value))} required disabled={pending} />
         </label>
         <label className="schedule-court-field">
           <span>Court</span>
-          <select name="court_id" defaultValue="" required disabled={pending || courts.length === 0}>
+          <select name="court_id" value={selectedCourt} required disabled={pending || courts.length === 0} onChange={(event) => {
+            setSelectedCourt(event.target.value);
+            setCourtOrder(nextCourtOrderById[event.target.value] ?? 1);
+          }}>
             <option value="" disabled>{courts.length ? "Pilih court" : "Tambahkan court dahulu"}</option>
             {courts.map((c) => (
               <option key={c.id} value={c.id}>
@@ -362,23 +405,41 @@ export function ScheduleMatchForm({
             ))}
           </select>
         </label>
-        <label className="schedule-team-field">
-          <span>{participantFormat === "solo" ? "Pemain A" : "Tim / Pasangan A"}</span>
-          <select name="team_a_id" required disabled={pending || !selectedCategory || teamsInCategory.length < 2} value={selectedTeamA} onChange={(event) => {
-            setSelectedTeamA(event.target.value);
-            if (event.target.value === selectedTeamB) setSelectedTeamB("");
-          }}>
-            <option value="" disabled>{selectedCategory ? "Pilih pasangan" : "Pilih kategori dahulu"}</option>
-            {teamsInCategory.filter((team) => team.id !== selectedTeamB).map((team) => <option key={team.id} value={team.id}>{team.team_name}</option>)}
+        <label className="schedule-number-field">
+          <span>Urutan di court</span>
+          <input name="court_order" type="number" min={1} max={999} value={courtOrder} onChange={(event) => setCourtOrder(Number(event.target.value))} required disabled={pending} />
+        </label>
+        <label className="schedule-court-field">
+          <span>Wasit</span>
+          <select name="assigned_referee_id" defaultValue="" required disabled={pending || referees.length === 0}>
+            <option value="" disabled>{referees.length ? "Pilih wasit" : "Tambahkan wasit dahulu"}</option>
+            {referees.map((referee) => <option key={referee.id} value={referee.id}>{referee.full_name}</option>)}
           </select>
         </label>
-        <label className="schedule-team-field">
-          <span>{participantFormat === "solo" ? "Pemain B" : "Tim / Pasangan B"}</span>
-          <select name="team_b_id" required disabled={pending || !selectedCategory || teamsInCategory.length < 2} value={selectedTeamB} onChange={(event) => setSelectedTeamB(event.target.value)}>
-            <option value="" disabled>{selectedCategory ? "Pilih pasangan" : "Pilih kategori dahulu"}</option>
-            {teamsInCategory.filter((team) => team.id !== selectedTeamA).map((team) => <option key={team.id} value={team.id}>{team.team_name}</option>)}
-          </select>
-        </label>
+        <div className="schedule-team-field schedule-search-field">
+          <label>
+            <span>{participantFormat === "solo" ? "Cari pemain A" : "Cari tim/pemain A"}</span>
+            <input type="search" value={teamSearchA} placeholder="Cari nama pemain atau pasangan…" autoComplete="off" disabled={pending || !selectedCategory} onChange={(event) => { setTeamSearchA(event.target.value); setSelectedTeamA(""); }} />
+          </label>
+          <input type="hidden" name="team_a_id" value={selectedTeamA} />
+          {selectedA && <button type="button" className="schedule-selected-team" onClick={() => { setSelectedTeamA(""); setTeamSearchA(""); }} disabled={pending}>{teamSearchLabel(selectedA)} <b>×</b></button>}
+          {!selectedA && selectedCategory && <div className="schedule-search-results" role="listbox" aria-label="Hasil pencarian tim A">
+            {searchResultsA.map((team) => <button key={team.id} type="button" role="option" aria-selected="false" disabled={pending} onClick={() => { setSelectedTeamA(team.id); setTeamSearchA(teamSearchLabel(team)); if (team.id === selectedTeamB) { setSelectedTeamB(""); setTeamSearchB(""); } }}>{teamSearchLabel(team)}</button>)}
+            {searchResultsA.length === 0 && <small>Tidak ada pemain/tim yang cocok.</small>}
+          </div>}
+        </div>
+        <div className="schedule-team-field schedule-search-field">
+          <label>
+            <span>{participantFormat === "solo" ? "Cari pemain B" : "Cari tim/pemain B"}</span>
+            <input type="search" value={teamSearchB} placeholder="Cari nama pemain atau pasangan…" autoComplete="off" disabled={pending || !selectedCategory} onChange={(event) => { setTeamSearchB(event.target.value); setSelectedTeamB(""); }} />
+          </label>
+          <input type="hidden" name="team_b_id" value={selectedTeamB} />
+          {selectedB && <button type="button" className="schedule-selected-team" onClick={() => { setSelectedTeamB(""); setTeamSearchB(""); }} disabled={pending}>{teamSearchLabel(selectedB)} <b>×</b></button>}
+          {!selectedB && selectedCategory && <div className="schedule-search-results" role="listbox" aria-label="Hasil pencarian tim B">
+            {searchResultsB.map((team) => <button key={team.id} type="button" role="option" aria-selected="false" disabled={pending} onClick={() => { setSelectedTeamB(team.id); setTeamSearchB(teamSearchLabel(team)); if (team.id === selectedTeamA) { setSelectedTeamA(""); setTeamSearchA(""); } }}>{teamSearchLabel(team)}</button>)}
+            {searchResultsB.length === 0 && <small>Tidak ada pemain/tim yang cocok.</small>}
+          </div>}
+        </div>
         <label className="schedule-datetime-field">
           <span>Tanggal pertandingan</span>
           <input name="scheduled_date" type="date" required disabled={pending} />
@@ -413,8 +474,8 @@ export function ScheduleMatchForm({
         <p className="inline-feedback">Daftarkan minimal dua {participantFormat === "solo" ? "pemain solo" : "pasangan team"} pada kategori ini di menu Teams terlebih dahulu.</p>
       )}
       <div className="match-schedule-actions">
-        <button type="submit" className="primary-button" disabled={pending}>
-          {pending ? "Menjadwalkan…" : "＋ Jadwalkan match"}
+        <button type="submit" className="primary-button" disabled={pending || !selectedTeamA || !selectedTeamB || !selectedCourt || referees.length === 0}>
+          {pending ? "Menyimpan match…" : "＋ Simpan match"}
         </button>
         {state.error && <span className="inline-feedback error">{state.error}</span>}
         {state.success && <span className="inline-feedback success">{state.success}</span>}

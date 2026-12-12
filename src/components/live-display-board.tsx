@@ -3,14 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { LiveCourtCardData, LiveDisplayPayload } from "@/lib/live-display/data";
-import { TournamentBracketTree } from "@/components/tournament-bracket-tree";
 import { LiveBrandingCanvas } from "@/components/live-branding-canvas";
 import { createDefaultBrandingConfig, type EditorConfig } from "@/components/branding-studio-editor";
 import { createClient } from "@/lib/supabase/client";
 
 export type { LiveCourtCardData };
-type DisplayMode = "broadcast" | "bracket" | "split";
-
 export function LiveDisplayBoard({
   initialPayload,
   displayMode: screenOnly = false,
@@ -23,7 +20,6 @@ export function LiveDisplayBoard({
   const router = useRouter();
   const stageRef = useRef<HTMLElement>(null);
   const [liveUpdate, setLiveUpdate] = useState<{ tournamentId: string; data: LiveDisplayPayload } | null>(null);
-  const [displayMode, setDisplayMode] = useState<DisplayMode>("broadcast");
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [brandingDraft, setBrandingDraft] = useState<{ tournamentId: string; config: EditorConfig; updatedAt: number } | null>(null);
@@ -199,35 +195,6 @@ export function LiveDisplayBoard({
             </select>
           </label>
 
-          <div className="vt-mode-tabs" role="tablist" aria-label="Mode tampilan videotron">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={displayMode === "broadcast"}
-              className={displayMode === "broadcast" ? "active" : ""}
-              onClick={() => setDisplayMode("broadcast")}
-            >
-              Courts Videotron
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={displayMode === "bracket"}
-              className={displayMode === "bracket" ? "active" : ""}
-              onClick={() => setDisplayMode("bracket")}
-            >
-              Live Bracket
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={displayMode === "split"}
-              className={displayMode === "split" ? "active" : ""}
-              onClick={() => setDisplayMode("split")}
-            >
-              Split View
-            </button>
-          </div>
         </div>
 
         <div className="live-toolbar-group">
@@ -254,30 +221,16 @@ export function LiveDisplayBoard({
 
       {/* VIDEOTRON STAGE */}
       <section ref={stageRef} className={`vt-stage ${screenOnly ? "vt-stage-branded" : ""}`}>
-        {(displayMode === "broadcast" || displayMode === "split") && (
-          <div
-            className="vt-branding-view"
-            style={{ aspectRatio: `${displayConfig.width} / ${displayConfig.height}` }}
-          >
-            <LiveBrandingCanvas
-              config={displayConfig as unknown as Record<string, unknown>}
-              tournamentName={payload.selectedTournamentName}
-              courts={payload.courts}
-            />
-          </div>
-        )}
-
-        {(displayMode === "bracket" || displayMode === "split") && (
-          <div className="vt-bracket-container">
-            <TournamentBracketTree
-              matches={payload.bracketMatches}
-              displayMatchIds={payload.displayMatchIds}
-              title={`${payload.selectedTournamentName} · LIVE MAINDRAW BRACKET`}
-              subtitle="Skor terisi otomatis setelah selesai (0-0 jika belum dimulai) · Pemenang langsung melaju ke babak berikutnya"
-              compact={displayMode === "split"}
-            />
-          </div>
-        )}
+        <div
+          className="vt-branding-view"
+          style={{ aspectRatio: `${displayConfig.width} / ${displayConfig.height}` }}
+        >
+          <LiveBrandingCanvas
+            config={displayConfig as unknown as Record<string, unknown>}
+            tournamentName={payload.selectedTournamentName}
+            courts={payload.courts}
+          />
+        </div>
       </section>
     </>
   );
