@@ -13,6 +13,18 @@ export type BrandingPersistResult = {
   configJson?: string;
 };
 
+function layoutFingerprint(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const config = value as Record<string, unknown>;
+  if (!Array.isArray(config.layoutElements)) return null;
+  const elements = config.layoutElements as Array<Record<string, unknown>>;
+  return JSON.stringify({
+    width: config.width,
+    height: config.height,
+    layout: elements.map((element) => [element.id, element.x, element.y, element.width, element.height, element.zIndex, element.rotation, element.visible]),
+  });
+}
+
 export async function saveBrandingConfigAction(
   tournamentId: string,
   configJson: string,
@@ -54,14 +66,14 @@ export async function saveBrandingConfigAction(
   const { data: existingBranding } = await supabase.from("event_branding").select("config").eq("tournament_id", tournamentId).maybeSingle();
   const mergedConfig = withLiveDisplayMatchIds(parsed, readLiveDisplayMatchIds(existingBranding?.config));
 
-  const { error } = await supabase.from("event_branding").upsert(
+  const { data: savedBranding, error } = await supabase.from("event_branding").upsert(
     {
       tournament_id: tournamentId,
       config: mergedConfig,
       updated_at: new Date().toISOString(),
     },
     { onConflict: "tournament_id" },
-  );
+  ).select("config, updated_at").single();
 
   if (error) {
     console.error("Save event_branding failed:", error.code, error.message);
@@ -69,6 +81,13 @@ export async function saveBrandingConfigAction(
       ok: false,
       message: `Gagal menyimpan ke tabel event_branding (${error.code ?? "RLS/schema"}). Gunakan Export JSON sebagai cadangan.`,
     };
+  }
+
+  const submittedLayout = layoutFingerprint(parsed);
+  const persistedLayout = layoutFingerprint(savedBranding?.config);
+  if (!submittedLayout || !persistedLayout || submittedLayout !== persistedLayout) {
+    console.error("Saved event_branding layout did not match submitted layout", tournamentId);
+    return { ok: false, message: "Konfigurasi tersimpan tidak cocok dengan preview. Coba simpan lagi; layar belum dibuka." };
   }
 
   revalidatePath("/branding-studio");

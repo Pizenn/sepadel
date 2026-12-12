@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { renderEventDisplayCanvas, type DisplayMedia } from "@/components/event-display-renderer";
 import type { EditorConfig } from "@/components/branding-studio-editor";
 import type { LiveCourtCardData } from "@/lib/live-display/data";
-import { upgradeBroadcastLayout, upgradeTennisScoreboardLayout } from "@/lib/branding-layout";
 
 export function LiveBrandingCanvas({
   config,
@@ -32,11 +31,10 @@ export function LiveBrandingCanvas({
     const usesOriginalDefaults = (config.primaryColor === "#C7F36B" && config.secondaryColor === "#213022" && config.backgroundColor === "#101512") || (config.primaryColor === "#FF6B70" && config.secondaryColor === "#141735" && config.backgroundColor === "#090B20");
     const rawLayoutElements = Array.isArray(config.layoutElements) ? config.layoutElements : [];
     const deletedLayerIds = new Set(Array.isArray(config.deletedLayerIds) ? config.deletedLayerIds : []);
-    const layoutElements = upgradeTennisScoreboardLayout(upgradeBroadcastLayout(
-      rawLayoutElements,
-      (config.layout as "grid" | "row" | "column") ?? "grid",
-      (Array.isArray(config.sponsors) ? config.sponsors : []).map((sponsor) => String(sponsor.id)),
-    )).filter((element) => !deletedLayerIds.has(String(element.id))) as unknown as EditorConfig["layoutElements"];
+    // Display the exact geometry saved by Branding Studio. Layout upgrade
+    // helpers belong to config loading/migration; running them on every live
+    // render can reset manually moved layers such as sponsor assets.
+    const layoutElements = rawLayoutElements.filter((element) => !deletedLayerIds.has(String((element as Record<string, unknown>).id))) as unknown as EditorConfig["layoutElements"];
     const layout = {
       ...config,
       primaryColor: usesOriginalDefaults ? "#F06A70" : config.primaryColor,

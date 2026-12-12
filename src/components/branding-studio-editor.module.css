@@ -849,6 +849,13 @@
   color: #59665b;
 }
 
+.displayStatus {
+  margin: -5px 0 12px;
+  color: #c7f36b;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
 .fullscreenButton {
   white-space: nowrap;
 }

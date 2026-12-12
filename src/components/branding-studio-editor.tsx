@@ -340,6 +340,7 @@ export function BrandingStudioEditor({
   const [isSavingConfig, startPersistTransition] = useTransition();
   const [isLoadingSavedConfig, setIsLoadingSavedConfig] = useState(true);
   const [isUploadingAsset, setIsUploadingAsset] = useState(false);
+  const [isOpeningDisplay, setIsOpeningDisplay] = useState(false);
   const [liveCourts, setLiveCourts] = useState<LiveCourtCardData[]>([]);
   const [liveSyncStatus, setLiveSyncStatus] = useState<"connecting" | "connected" | "retrying">("connecting");
   const objectUrls = useRef(new Set<string>());
@@ -401,6 +402,25 @@ export function BrandingStudioEditor({
     }));
   }
 
+  function keepBrandingDraftAvailable(tournamentId: string) {
+    const updatedAt = Date.now();
+    try {
+      localStorage.setItem("sepadel:branding-active-tournament", tournamentId);
+      localStorage.setItem(`sepadel:branding-preview:${tournamentId}`, JSON.stringify({ config, updatedAt }));
+    } catch {
+      // The database copy remains authoritative when local storage is unavailable.
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const channel = new BroadcastChannel("sepadel-branding-sync");
+        channel.postMessage({ tournamentId, config, updatedAt });
+        channel.close();
+      } catch {
+        // The local storage copy is sufficient for a newly opened display tab.
+      }
+    }
+  }
+
   function saveCurrentConfig() {
     if (!selectedTournamentId || isSavingConfig || isUploadingAsset || isLoadingSavedConfig) return;
     if ([config.eventLogo, config.backgroundImage, ...config.sponsors.map((item) => item.url), ...config.fonts.map((item) => item.url)].some((url) => url?.startsWith("blob:"))) {
@@ -410,7 +430,7 @@ export function BrandingStudioEditor({
     startPersistTransition(async () => {
       const result = await saveBrandingConfigAction(selectedTournamentId, JSON.stringify(config));
       setPersistStatus(result.message);
-      if (result.ok) localStorage.removeItem(`sepadel:branding-preview:${selectedTournamentId}`);
+      if (result.ok) keepBrandingDraftAvailable(selectedTournamentId);
     });
   }
 
@@ -968,26 +988,40 @@ export function BrandingStudioEditor({
   }
 
   async function openVideotronScreen() {
-    if (!selectedTournamentId || isUploadingAsset || isLoadingSavedConfig) return;
+    if (!selectedTournamentId || isUploadingAsset || isLoadingSavedConfig || isSavingConfig || isOpeningDisplay) return;
     if ([config.eventLogo, config.backgroundImage, ...config.sponsors.map((item) => item.url), ...config.fonts.map((item) => item.url)].some((url) => url?.startsWith("blob:"))) {
       setPersistStatus("Ada aset yang belum tersimpan. Unggah ulang aset yang gagal sebelum membuka layar.");
       return;
     }
     const url = `/live-display?tournament=${encodeURIComponent(selectedTournamentId)}&screen=1`;
-    const opened = window.open(url, "_blank");
+    // Open a blank tab synchronously so popup blockers allow it, then publish
+    // the current editor state before the live display requests its payload.
+    const opened = window.open("about:blank", "_blank");
     if (!opened) {
       setPersistStatus("Izinkan pop-up untuk membuka layar videotron.");
       return;
     }
+    opened.document.title = "Menyiapkan layar videotron";
+    opened.document.body.textContent = "Menyimpan layout ke turnamen…";
     opened.opener = null;
-    setPersistStatus("Menyimpan layout sebelum layar dibuka…");
-    const result = await saveBrandingConfigAction(selectedTournamentId, JSON.stringify(config));
-    setPersistStatus(result.message);
-    if (result.ok) {
-      localStorage.removeItem(`sepadel:branding-preview:${selectedTournamentId}`);
-      opened.location.reload();
+    setIsOpeningDisplay(true);
+    setPersistStatus("Menyimpan layout sebelum membuka layar videotron…");
+    try {
+      const result = await saveBrandingConfigAction(selectedTournamentId, JSON.stringify(config));
+      setPersistStatus(result.message);
+      if (!result.ok) {
+        opened.document.body.textContent = `Layout belum tersimpan: ${result.message}`;
+        return;
+      }
+      keepBrandingDraftAvailable(selectedTournamentId);
+      opened.location.replace(url);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Terjadi kesalahan saat menyimpan layout.";
+      setPersistStatus(message);
+      opened.document.body.textContent = `Gagal menyiapkan layar: ${message}`;
+    } finally {
+      setIsOpeningDisplay(false);
     }
-    else opened.close();
   }
 
   useEffect(() => {
@@ -1475,10 +1509,11 @@ export function BrandingStudioEditor({
           <div className={styles.previewHeader}>
             <div><span className={styles.panelEyebrow}>REALTIME CANVAS</span><h2>Live preview</h2><p>{selectedTournament?.name} <span>·</span> {config.width} × {config.height}px <span>·</span> {ratioLabel(config.width, config.height)}</p></div>
             <div className={styles.previewActions}>
-              <button type="button" className={styles.outputButton} disabled={isUploadingAsset || isLoadingSavedConfig || !selectedTournamentId} onClick={() => void openVideotronScreen()}>↗ Buka Layar Videotron</button>
+              <button type="button" className={styles.outputButton} disabled={isUploadingAsset || isLoadingSavedConfig || isSavingConfig || isOpeningDisplay || !selectedTournamentId} onClick={() => void openVideotronScreen()}>{isOpeningDisplay ? "Menyimpan & membuka…" : "↗ Simpan & buka layar"}</button>
               <button type="button" className={styles.fullscreenButton} onClick={toggleFullscreen}>{isFullscreen ? "Tutup fullscreen" : "⛶ Fullscreen"}</button>
             </div>
           </div>
+          {persistStatus && <p className={styles.displayStatus} role="status">{persistStatus}</p>}
           <div className={styles.canvasToolbar} role="toolbar" aria-label="Visual layout editor controls">
             <div className={styles.toolbarGroup}>
               <button type="button" disabled={!undoHistory.length} onClick={undoLayout} title="Undo (Ctrl+Z)">↶ Undo</button>
