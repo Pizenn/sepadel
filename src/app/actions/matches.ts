@@ -14,6 +14,7 @@ import {
   normalizeScoreState,
   setWalkoverOrRetirement,
   undoLastPoint,
+  type MatchScoreState,
   type ScoringMode,
 } from "@/lib/padel/scoring";
 import type { ActionFeedback } from "@/app/actions/tournaments";
@@ -608,8 +609,9 @@ export async function updateMatchScoreAction(formData: FormData) {
 }
 
 export type GroupStageResultEdit = { ok: boolean; message: string };
+type ParsedManualGroupResult = { ok: true; score: MatchScoreState } | { ok: false; error: string };
 
-function parseManualGroupResult(formData: FormData, currentScore: ReturnType<typeof normalizeScoreState>) {
+function parseManualGroupResult(formData: FormData, currentScore: ReturnType<typeof normalizeScoreState>): ParsedManualGroupResult {
   const requiredSetWins = currentScore.setsToWin === 1 ? 1 : 2;
   const maxSets = requiredSetWins * 2 - 1;
   const sets: { a: number; b: number }[] = [];
@@ -620,31 +622,30 @@ function parseManualGroupResult(formData: FormData, currentScore: ReturnType<typ
     const rawA = String(formData.get(`set_${index}_a`) ?? "").trim();
     const rawB = String(formData.get(`set_${index}_b`) ?? "").trim();
     if (!rawA && !rawB) continue;
-    if (!rawA || !rawB) return { error: `Lengkapi skor kedua tim untuk Set ${index}.` };
+    if (!rawA || !rawB) return { ok: false, error: `Lengkapi skor kedua tim untuk Set ${index}.` };
     const a = Number(rawA);
     const b = Number(rawB);
     if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0 || a > 99 || b > 99 || a === b) {
-      return { error: `Skor Set ${index} harus berupa bilangan 0–99 dan tidak boleh seri.` };
+      return { ok: false, error: `Skor Set ${index} harus berupa bilangan 0–99 dan tidak boleh seri.` };
     }
-    if (winsA === requiredSetWins || winsB === requiredSetWins) return { error: "Hapus set yang tercatat setelah pertandingan seharusnya selesai." };
+    if (winsA === requiredSetWins || winsB === requiredSetWins) return { ok: false, error: "Hapus set yang tercatat setelah pertandingan seharusnya selesai." };
     sets.push({ a, b });
     if (a > b) winsA += 1;
     else winsB += 1;
   }
 
   if (winsA !== requiredSetWins && winsB !== requiredSetWins) {
-    return { error: `Masukkan hasil lengkap sampai salah satu tim menang ${requiredSetWins} set.` };
+    return { ok: false, error: `Masukkan hasil lengkap sampai salah satu tim menang ${requiredSetWins} set.` };
   }
 
   const pointsA = Number(String(formData.get("manual_points_a") ?? "0"));
   const pointsB = Number(String(formData.get("manual_points_b") ?? "0"));
   if (!Number.isInteger(pointsA) || !Number.isInteger(pointsB) || pointsA < 0 || pointsB < 0 || pointsA > 999 || pointsB > 999) {
-    return { error: "Poin kecil harus bilangan bulat antara 0–999." };
+    return { ok: false, error: "Poin kecil harus bilangan bulat antara 0–999." };
   }
 
   const winner = winsA > winsB ? "A" as const : "B" as const;
-  return {
-    score: {
+  const score: MatchScoreState = {
       ...currentScore,
       sets,
       currentSetGames: { a: 0, b: 0 },
@@ -658,8 +659,8 @@ function parseManualGroupResult(formData: FormData, currentScore: ReturnType<typ
       pointHistoryLength: 0,
       manualSkipped: false,
       manualPoints: { a: pointsA, b: pointsB },
-    },
   };
+  return { ok: true, score };
 }
 
 export async function updateGroupStageResultAction(formData: FormData): Promise<GroupStageResultEdit> {
@@ -683,7 +684,7 @@ export async function updateGroupStageResultAction(formData: FormData): Promise<
       return { ok: false, message: "Hanya hasil pertandingan group stage yang memiliki dua tim dapat dikoreksi." };
     }
     const result = parseManualGroupResult(formData, match.score);
-    if ("error" in result) return { ok: false, message: result.error };
+    if (!result.ok) return { ok: false, message: result.error };
     match.score = result.score;
     match.winner_team = result.score.winner === "A" ? match.team_a_name : match.team_b_name;
     match.status = "completed";
@@ -723,7 +724,7 @@ export async function updateGroupStageResultAction(formData: FormData): Promise<
   if (!teamAName || !teamBName) return { ok: false, message: "Pertandingan harus memiliki dua tim sebelum hasil dikoreksi." };
 
   const result = parseManualGroupResult(formData, currentScore);
-  if ("error" in result) return { ok: false, message: result.error };
+  if (!result.ok) return { ok: false, message: result.error };
   const finishedAt = new Date().toISOString();
   const elapsedSinceStart = match.started_at ? Math.max(0, Date.parse(finishedAt) - Date.parse(match.started_at)) : 0;
   const { data: updated, error: updateError } = await supabase.from("matches").update({
