@@ -88,6 +88,7 @@ export type EditorConfig = {
   fonts: CustomFont[];
   typography: TypographySettings;
   layoutElements: VisualElement[];
+  deletedLayerIds: string[];
 };
 
 const BASE_TYPOGRAPHY: TypographySettings = {
@@ -222,6 +223,7 @@ const BASE_CONFIG: EditorConfig = {
   fonts: [],
   typography: BASE_TYPOGRAPHY,
   layoutElements: createDefaultLayout("grid"),
+  deletedLayerIds: [],
 };
 
 export function createDefaultBrandingConfig(eventName = ""): EditorConfig {
@@ -231,9 +233,11 @@ export function createDefaultBrandingConfig(eventName = ""): EditorConfig {
 function normalizeSavedConfig(saved: Partial<EditorConfig>): EditorConfig {
   const usesOriginalDefaults = (saved.primaryColor === "#C7F36B" && saved.secondaryColor === "#213022" && saved.backgroundColor === "#101512") || (saved.primaryColor === "#FF6B70" && saved.secondaryColor === "#141735" && saved.backgroundColor === "#090B20");
   const savedElements = saved.layoutElements ?? BASE_CONFIG.layoutElements;
+  const deletedLayerIds = saved.deletedLayerIds ?? [];
+  const deletedIds = new Set(deletedLayerIds);
   const upgradeTemplate = !savedElements.some((element) => element.id === "partner-panel");
   const sponsors = saved.sponsors?.map((sponsor) => ({ ...sponsor, position: upgradeTemplate ? "partner-rail" as const : sponsor.position })) ?? BASE_CONFIG.sponsors;
-  const layoutElements = upgradeTennisScoreboardLayout(upgradeBroadcastLayout(savedElements as unknown as Array<Record<string, unknown>>, saved.layout ?? "grid", sponsors.map((sponsor) => sponsor.id))) as unknown as VisualElement[];
+  const layoutElements = (upgradeTennisScoreboardLayout(upgradeBroadcastLayout(savedElements as unknown as Array<Record<string, unknown>>, saved.layout ?? "grid", sponsors.map((sponsor) => sponsor.id))) as unknown as VisualElement[]).filter((element) => !deletedIds.has(element.id));
   for (const element of layoutElements) {
     if (element.type === "match-timer") {
       element.visible = true;
@@ -241,7 +245,7 @@ function normalizeSavedConfig(saved: Partial<EditorConfig>): EditorConfig {
       element.fontSize = Math.max(element.fontSize, 21);
     }
   }
-  const timerElements = BASE_CONFIG.layoutElements.filter((element) => element.type === "match-timer" && !layoutElements.some((savedElement) => savedElement.id === element.id));
+  const timerElements = BASE_CONFIG.layoutElements.filter((element) => element.type === "match-timer" && !deletedIds.has(element.id) && !layoutElements.some((savedElement) => savedElement.id === element.id));
   return {
     ...BASE_CONFIG,
     ...saved,
@@ -252,6 +256,7 @@ function normalizeSavedConfig(saved: Partial<EditorConfig>): EditorConfig {
     footerText: saved.footerText === "Four-court overview" ? "" : saved.footerText ?? BASE_CONFIG.footerText,
     fonts: saved.fonts?.map((font) => ({ ...font, status: "ready", error: null })) ?? [],
     layoutElements: [...layoutElements, ...timerElements],
+    deletedLayerIds,
   };
 }
 
@@ -396,6 +401,19 @@ export function BrandingStudioEditor({
     }));
   }
 
+  function saveCurrentConfig() {
+    if (!selectedTournamentId || isSavingConfig || isUploadingAsset || isLoadingSavedConfig) return;
+    if ([config.eventLogo, config.backgroundImage, ...config.sponsors.map((item) => item.url), ...config.fonts.map((item) => item.url)].some((url) => url?.startsWith("blob:"))) {
+      setPersistStatus("Ada aset sementara yang belum tersimpan. Unggah ulang aset sebelum menyimpan layout.");
+      return;
+    }
+    startPersistTransition(async () => {
+      const result = await saveBrandingConfigAction(selectedTournamentId, JSON.stringify(config));
+      setPersistStatus(result.message);
+      if (result.ok) localStorage.removeItem(`sepadel:branding-preview:${selectedTournamentId}`);
+    });
+  }
+
   useEffect(() => {
     if (!selectedTournamentId) return;
     let cancelled = false;
@@ -429,7 +447,8 @@ export function BrandingStudioEditor({
     if (!previous) return;
     setUndoHistory((current) => current.slice(0, -1));
     setRedoHistory((current) => [...current, config.layoutElements]);
-    updateConfig({ layoutElements: previous });
+    const restoredIds = new Set(previous.map((element) => element.id));
+    updateConfig({ layoutElements: previous, deletedLayerIds: config.deletedLayerIds.filter((id) => !restoredIds.has(id)) });
   }
 
   function redoLayout() {
@@ -437,25 +456,29 @@ export function BrandingStudioEditor({
     if (!next) return;
     setRedoHistory((current) => current.slice(0, -1));
     setUndoHistory((current) => [...current, config.layoutElements]);
-    updateConfig({ layoutElements: next });
+    const nextIds = new Set(next.map((element) => element.id));
+    const removedIds = config.layoutElements.filter((element) => !nextIds.has(element.id)).map((element) => element.id);
+    updateConfig({ layoutElements: next, deletedLayerIds: [...new Set([...config.deletedLayerIds, ...removedIds])] });
   }
 
   function resetLayout() {
     changeLayout(createDefaultLayout(config.layout, config.sponsors));
+    updateConfig({ deletedLayerIds: [] });
     setSelectedElementIds([]);
   }
 
   function deleteSelectedDecorativeElements() {
-    const removable = config.layoutElements.filter((element) => selectedElementIds.includes(element.id) && !element.protected);
+    const removable = config.layoutElements.filter((element) => selectedElementIds.includes(element.id));
     if (!removable.length) return;
     deleteDecorativeLayers(removable.map((element) => element.id));
     setSelectedElementIds([]);
   }
 
   function deleteDecorativeLayers(ids: string[]) {
-    const removable = config.layoutElements.filter((element) => ids.includes(element.id) && !element.protected);
+    const removable = config.layoutElements.filter((element) => ids.includes(element.id));
     if (!removable.length) return;
     changeLayout(config.layoutElements.filter((element) => !removable.some((item) => item.id === element.id)), true);
+    updateConfig({ deletedLayerIds: [...new Set([...config.deletedLayerIds, ...removable.map((element) => element.id)])] });
     const removedAssetIds = new Set(removable.filter((element) => element.type === "sponsor" && element.id === `sponsor-${element.assetId}`).map((element) => element.assetId));
     if (removedAssetIds.size) {
       const removedAssets = config.sponsors.filter((sponsor) => removedAssetIds.has(sponsor.id));
@@ -869,7 +892,7 @@ export function BrandingStudioEditor({
   }
 
   function setScoreboardLayout(layout: ScoreboardLayout) {
-    updateConfig({ layout, layoutElements: createDefaultLayout(layout, config.sponsors) });
+    updateConfig({ layout, layoutElements: createDefaultLayout(layout, config.sponsors), deletedLayerIds: [] });
     setSelectedElementIds([]);
     setUndoHistory([]);
     setRedoHistory([]);
@@ -1217,17 +1240,7 @@ export function BrandingStudioEditor({
             type="button"
             className={styles.resetButton}
             disabled={!selectedTournamentId || isSavingConfig || isUploadingAsset || isLoadingSavedConfig}
-            onClick={() => {
-              if ([config.eventLogo, config.backgroundImage, ...config.sponsors.map((item) => item.url), ...config.fonts.map((item) => item.url)].some((url) => url?.startsWith("blob:"))) {
-                setPersistStatus("Ada aset sementara yang belum tersimpan. Unggah ulang aset sebelum menyimpan layout.");
-                return;
-              }
-              startPersistTransition(async () => {
-                const res = await saveBrandingConfigAction(selectedTournamentId, JSON.stringify(config));
-                setPersistStatus(res.message);
-                if (res.ok) localStorage.removeItem(`sepadel:branding-preview:${selectedTournamentId}`);
-              });
-            }}
+            onClick={saveCurrentConfig}
           >
             {isUploadingAsset ? "Menyimpan aset…" : isSavingConfig ? "Menyimpan…" : "Simpan Config"}
           </button>
@@ -1262,7 +1275,12 @@ export function BrandingStudioEditor({
         <aside className={styles.settingsPanel} aria-label="Pengaturan branding event">
           <div className={styles.panelHeading}>
             <div><span className={styles.panelEyebrow}>DISPLAY CONFIGURATION</span><h2>Event branding</h2></div>
-            <button type="button" className={styles.resetButton} onClick={resetConfig} title="Kembalikan preview event ini ke pengaturan awal">Reset</button>
+            <div className={styles.panelHeadingActions}>
+              <button type="button" className={styles.saveButton} disabled={!selectedTournamentId || isSavingConfig || isUploadingAsset || isLoadingSavedConfig} onClick={saveCurrentConfig} title="Simpan layout untuk live display">
+                {isSavingConfig ? "Menyimpan…" : "Simpan"}
+              </button>
+              <button type="button" className={styles.resetButton} onClick={resetConfig} title="Kembalikan preview event ini ke pengaturan awal">Reset</button>
+            </div>
           </div>
 
           <section className={styles.controlGroup}>
@@ -1402,7 +1420,7 @@ export function BrandingStudioEditor({
                 <button type="button" className={styles.resetButton} onClick={resetLayout}>Reset layout</button>
               </div>
             </div>
-            <p className={styles.typographyIntro}>Elemen data pertandingan dilindungi dari penghapusan.</p>
+            <p className={styles.typographyIntro}>Setiap layer dapat dihapus dari daftar atau tombol Delete setelah dipilih.</p>
             <div className={styles.layerList}>{sortedLayers.map((element) => (
               <div className={`${styles.layerRow} ${selectedElementIds.includes(element.id) ? styles.layerRowActive : ""}`} key={element.id}>
                 <input className={styles.layerNameInput} aria-label={`Nama layer ${element.name}`} value={element.name} onFocus={() => setSelectedElementIds([element.id])} onChange={(event) => updateConfig({ layoutElements: config.layoutElements.map((item) => item.id === element.id ? { ...item, name: event.target.value } : item) })} />
@@ -1410,7 +1428,7 @@ export function BrandingStudioEditor({
                 <button type="button" className={styles.layerIconButton} aria-label={`${element.locked ? "Buka kunci" : "Kunci"} ${element.name}`} onClick={() => changeLayout(config.layoutElements.map((item) => item.id === element.id ? { ...item, locked: !item.locked } : item))}>{element.locked ? "🔒" : "◇"}</button>
                 <button type="button" className={styles.layerIconButton} aria-label={`Naikkan ${element.name}`} onClick={() => reorderLayer(element.id, 1)}>↑</button>
                 <button type="button" className={styles.layerIconButton} aria-label={`Turunkan ${element.name}`} onClick={() => reorderLayer(element.id, -1)}>↓</button>
-                <button type="button" className={styles.layerIconButton} aria-label={`Hapus ${element.name}`} disabled={element.protected} onClick={() => deleteDecorativeLayers([element.id])}>×</button>
+                <button type="button" className={styles.layerIconButton} aria-label={`Hapus ${element.name}`} title={`Hapus ${element.name}`} onClick={() => deleteDecorativeLayers([element.id])}>×</button>
               </div>
             ))}</div>
           </section>
@@ -1467,7 +1485,7 @@ export function BrandingStudioEditor({
               <button type="button" disabled={!redoHistory.length} onClick={redoLayout} title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
               <span className={styles.toolbarDivider} />
               <button type="button" disabled={!selectedElements.some((element) => !element.protected && element.type !== "background")} onClick={duplicateSelectedDecorativeElements} title="Duplicate (Ctrl+D)">Duplicate</button>
-              <button type="button" disabled={!selectedElements.some((element) => !element.protected)} onClick={deleteSelectedDecorativeElements} title="Delete decorative layers">Delete</button>
+              <button type="button" disabled={!selectedElements.length} onClick={deleteSelectedDecorativeElements} title="Delete selected layers">Delete</button>
             </div>
             <div className={styles.toolbarGroup}>
               <button type="button" disabled={!selectedElements.length} onClick={() => alignSelected("left")} title="Align left">⇤</button>
@@ -1503,7 +1521,7 @@ export function BrandingStudioEditor({
                       key={element.id}
                       className={`${styles.layoutElementBox} ${selected ? styles.layoutElementSelected : ""} ${element.locked ? styles.layoutElementLocked : ""}`}
                       style={{ left: `${element.x * 100}%`, top: `${element.y * 100}%`, width: `${element.width * 100}%`, height: `${element.height * 100}%`, zIndex: element.zIndex, transform: `rotate(${element.rotation}deg)` }}
-                      title={`${element.name}${element.protected ? " · data dilindungi" : ""}`}
+                      title={element.name}
                       onPointerDown={(event) => startLayoutPointer(event, element, "move")}
                       onPointerMove={moveLayoutPointer}
                       onPointerUp={endLayoutPointer}

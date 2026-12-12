@@ -31,11 +31,12 @@ export function LiveBrandingCanvas({
     const canvas = canvasRef.current;
     const usesOriginalDefaults = (config.primaryColor === "#C7F36B" && config.secondaryColor === "#213022" && config.backgroundColor === "#101512") || (config.primaryColor === "#FF6B70" && config.secondaryColor === "#141735" && config.backgroundColor === "#090B20");
     const rawLayoutElements = Array.isArray(config.layoutElements) ? config.layoutElements : [];
+    const deletedLayerIds = new Set(Array.isArray(config.deletedLayerIds) ? config.deletedLayerIds : []);
     const layoutElements = upgradeTennisScoreboardLayout(upgradeBroadcastLayout(
       rawLayoutElements,
       (config.layout as "grid" | "row" | "column") ?? "grid",
       (Array.isArray(config.sponsors) ? config.sponsors : []).map((sponsor) => String(sponsor.id)),
-    )) as unknown as EditorConfig["layoutElements"];
+    )).filter((element) => !deletedLayerIds.has(String(element.id))) as unknown as EditorConfig["layoutElements"];
     const layout = {
       ...config,
       primaryColor: usesOriginalDefaults ? "#F06A70" : config.primaryColor,

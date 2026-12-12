@@ -400,6 +400,36 @@
   padding: 17px 16px 14px;
 }
 
+.panelHeadingActions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+}
+
+.saveButton {
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid #c7f36b;
+  border-radius: 6px;
+  background: #c7f36b;
+  color: #11170d;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: filter 140ms ease, opacity 140ms ease;
+}
+
+.saveButton:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.saveButton:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
 .panelHeading h2,
 .previewHeader h2 {
   margin: 5px 0 0;
