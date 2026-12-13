@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { updateMatchScoreAction } from "@/app/actions/matches";
 import { MatchDurationBadge } from "@/components/match-duration-badge";
-import { determinePointsLeader, formatPointDisplay } from "@/lib/padel/scoring";
+import { awardPoint, determinePointsLeader, formatPointDisplay, setWalkoverOrRetirement, undoLastPoint } from "@/lib/padel/scoring";
 import { getMatchRuleConfigForScore } from "@/lib/padel/categories";
 import { createClient } from "@/lib/supabase/client";
 import type { ScoringMatchItem } from "@/components/match-scoring-console";
@@ -68,9 +68,15 @@ export function ProRefereeConsole({
   );
   const [manualSelection, setManualSelection] = useState(false);
   const [scoreNotice, setScoreNotice] = useState<{ matchId: string; setNumber: number; scoreText: string; winner: string | null; matchFinished: boolean } | null>(null);
-  const [pending, startTransition] = useTransition();
   const router = useRouter();
+  const [, startTransition] = useTransition();
   const matchesRef = useRef(matches);
+  const [optimisticMatches, setOptimisticMatches] = useState<Record<string, ScoringMatchItem>>({});
+  const [syncWarning, setSyncWarning] = useState("");
+  const actionQueue = useRef<Promise<void>>(Promise.resolve());
+  const actionSequence = useRef(new Map<string, number>());
+  const localActionAt = useRef(new Map<string, number>());
+  const renderedMatches = matches.map((match) => optimisticMatches[match.id] ?? match);
   const previousScores = useRef(new Map(matches.map((match) => [match.id, {
     sets: match.score?.sets.length ?? 0,
     winner: match.score?.winner ?? null,
@@ -111,7 +117,10 @@ export function ProRefereeConsole({
     if (!tournamentIdsKey) return;
     const supabase = createClient();
     const channels: ReturnType<typeof supabase.channel>[] = [];
-    const refresh = () => { if (document.visibilityState === "visible") router.refresh(); };
+    const refresh = () => {
+      const hasLocalInput = [...localActionAt.current.values()].some((at) => Date.now() - at < 1500);
+      if (document.visibilityState === "visible" && !hasLocalInput) router.refresh();
+    };
     const onVisible = () => { if (document.visibilityState === "visible") router.refresh(); };
     // Tournament broadcasts are the immediate update path. A short poll is a
     // recovery path for sleeping tabs, demo mode, or dropped Realtime events.
@@ -122,6 +131,7 @@ export function ProRefereeConsole({
         broadcast = new BroadcastChannel("sepadel-live-sync");
         broadcast.onmessage = (event: MessageEvent<{ tournamentId?: string; matchId?: string }>) => {
           if (!event.data?.tournamentId || tournamentIdsKey.split(",").includes(event.data.tournamentId)) {
+            if (event.data.matchId && Date.now() - (localActionAt.current.get(event.data.matchId) ?? 0) < 1500) return;
             // Keep the requested id even if this render has not received its new
             // assignment yet; the refreshed server payload will resolve it below.
             if (event.data?.matchId) {
@@ -140,13 +150,21 @@ export function ProRefereeConsole({
     for (const tournamentId of tournamentIdsKey.split(",")) {
       const channel = supabase.channel(`tournament:${tournamentId}`)
         .on("broadcast", { event: "changed" }, (message) => {
-          const body = message.payload as { tournament_id?: string } | undefined;
+          const body = message.payload as { tournament_id?: string; match_id?: string } | undefined;
           if (!body?.tournament_id || body.tournament_id === tournamentId) {
+            const now = Date.now();
+            const matchId = body?.match_id;
+            if (matchId && now - (localActionAt.current.get(matchId) ?? 0) < 1500) return;
+            if ([...localActionAt.current.values()].some((at) => now - at < 1500)) return;
             setManualSelection(false);
             refresh();
           }
         })
-        .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${tournamentId}` }, refresh)
+        .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `tournament_id=eq.${tournamentId}` }, (payload) => {
+          const matchId = String((payload.new as { id?: string } | undefined)?.id ?? (payload.old as { id?: string } | undefined)?.id ?? "");
+          if (matchId && Date.now() - (localActionAt.current.get(matchId) ?? 0) < 1500) return;
+          refresh();
+        })
         .on("postgres_changes", { event: "*", schema: "public", table: "courts", filter: `tournament_id=eq.${tournamentId}` }, refresh)
         .on("postgres_changes", { event: "*", schema: "public", table: "teams", filter: `tournament_id=eq.${tournamentId}` }, refresh)
         .on("postgres_changes", { event: "*", schema: "public", table: "event_branding", filter: `tournament_id=eq.${tournamentId}` }, (payload) => {
@@ -172,7 +190,7 @@ export function ProRefereeConsole({
     };
   }, [router, tournamentIdsKey]);
 
-  const tournamentMatches = matches.filter((match) => match.tournament_id === selectedTournamentId);
+  const tournamentMatches = renderedMatches.filter((match) => match.tournament_id === selectedTournamentId);
   const selectedMatch = tournamentMatches.find((match) => match.id === selectedId);
   const activeDisplayMatch = preferredRefereeMatch(tournamentMatches.filter((match) => match.display_selected && match.status === "scheduled"));
   const activeMatch = (manualSelection && selectedMatch && ["scheduled", "live", "paused"].includes(selectedMatch.status)
@@ -188,24 +206,124 @@ export function ProRefereeConsole({
     && activeMatch.score.currentGamePoints.a === 0 && activeMatch.score.currentGamePoints.b === 0
     && (activeMatch.score.pointHistory?.length ?? 0) === 0 && !activeMatch.score.winner);
 
+  useEffect(() => {
+    setOptimisticMatches((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const serverMatch of matches) {
+        const optimistic = current[serverMatch.id];
+        if (!optimistic) continue;
+        const scoreCaughtUp = JSON.stringify(serverMatch.score) === JSON.stringify(optimistic.score);
+        if (scoreCaughtUp && serverMatch.status === optimistic.status && serverMatch.winner_team === optimistic.winner_team) {
+          delete next[serverMatch.id];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [matches]);
+
+  function optimisticMatchUpdate(match: ScoringMatchItem, op: string, extra?: Record<string, string>): ScoringMatchItem {
+    if (!match.score) return match;
+    const now = Date.now();
+    let score = match.score;
+    let status = match.status;
+    let timing = match.timing ?? { startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null };
+    const startTimer = () => { if (!timing.isRunning) timing = { ...timing, startedAtMs: now, isRunning: true, endedAtMs: null }; };
+    if (op === "set_initial_serve" && (extra?.serving_side === "A" || extra?.serving_side === "B")) {
+      score = { ...score, serving: extra.serving_side, firstServeConfirmed: true };
+    } else if (op === "start_live") {
+      status = "live";
+      startTimer();
+    } else if (op === "point_a" || op === "point_b") {
+      status = "live";
+      startTimer();
+      score = awardPoint(score, op === "point_a" ? "A" : "B");
+    } else if (op === "undo") {
+      score = undoLastPoint(score);
+      if (!score.winner) { status = "live"; startTimer(); }
+    } else if (op === "toggle_serve") {
+      score = { ...score, serving: score.serving === "A" ? "B" : "A" };
+    } else if (op === "walkover_a" || op === "walkover_b") {
+      score = setWalkoverOrRetirement(score, op === "walkover_a" ? "A" : "B", "walkover");
+    } else if (op === "retire_a" || op === "retire_b") {
+      score = setWalkoverOrRetirement(score, op === "retire_a" ? "B" : "A", "retirement");
+    } else if (op === "finish_by_points") {
+      const winner = determinePointsLeader(score);
+      if (winner) score = { ...score, winner, winReason: "normal" };
+    } else if (op === "pause_timer") {
+      const elapsed = timing.startedAtMs === null ? 0 : Math.max(0, now - timing.startedAtMs);
+      timing = { ...timing, accumulatedMs: timing.accumulatedMs + elapsed, startedAtMs: null, isRunning: false };
+      status = "paused";
+    } else if (op === "resume_timer") {
+      timing = { ...timing, startedAtMs: now, isRunning: true };
+      status = "live";
+    } else if (op === "skip_group_match") {
+      score = { ...score, manualSkipped: true };
+      timing = { ...timing, startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null };
+      status = "cancelled";
+    }
+    let winnerTeam = score.winner === "A" ? match.team_a_name : score.winner === "B" ? match.team_b_name : null;
+    if (score.winner) {
+      status = "completed";
+      timing = { ...timing, accumulatedMs: timing.accumulatedMs + (timing.isRunning && timing.startedAtMs !== null ? Math.max(0, now - timing.startedAtMs) : 0), startedAtMs: null, isRunning: false, endedAtMs: now };
+    }
+    return { ...match, score, status, timing, winner_team: winnerTeam, finished_at: score.winner ? new Date(now).toISOString() : null };
+  }
+
   function sendOp(op: string, extra?: Record<string, string>) {
     if (!activeMatch) return;
     // Keep every scoring/start operation pinned to the match the referee acted on.
     // Other queue/display updates must not move the console to the next fixture.
     setSelectedId(activeMatch.id);
     setManualSelection(true);
+    const matchSnapshot = activeMatch;
+    const sequence = (actionSequence.current.get(matchSnapshot.id) ?? 0) + 1;
+    actionSequence.current.set(matchSnapshot.id, sequence);
+    localActionAt.current.set(matchSnapshot.id, Date.now());
+    setSyncWarning("");
+    const optimistic = optimisticMatchUpdate(matchSnapshot, op, extra);
+    setOptimisticMatches((current) => ({ ...current, [matchSnapshot.id]: optimistic }));
     const fd = new FormData();
-    fd.set("tournament_id", activeMatch.tournament_id);
-    fd.set("match_id", activeMatch.id);
+    fd.set("tournament_id", matchSnapshot.tournament_id);
+    fd.set("match_id", matchSnapshot.id);
     fd.set("op", op);
     if (extra) {
       Object.entries(extra).forEach(([k, v]) => fd.set(k, v));
     }
-    startTransition(async () => {
-      await updateMatchScoreAction(fd);
-      notifyLiveDisplayTabs(activeMatch.tournament_id);
-      router.refresh();
-    });
+    const persist = async () => {
+      try {
+        const result = await new Promise((resolve, reject) => {
+          startTransition(() => { void updateMatchScoreAction(fd).then(resolve, reject); });
+        }) as { ok?: boolean; error?: string; score?: ScoringMatchItem["score"]; status?: string; winner_team?: string | null; timing?: ScoringMatchItem["timing"] } | undefined;
+        if (!result?.ok) {
+          setSyncWarning(result?.error ?? "Perubahan belum tersimpan. Cek koneksi lalu coba lagi.");
+          window.setTimeout(() => setSyncWarning(""), 5000);
+          if (actionSequence.current.get(matchSnapshot.id) === sequence) {
+            setOptimisticMatches((current) => { const next = { ...current }; delete next[matchSnapshot.id]; return next; });
+          }
+          console.warn("Referee score sync failed", { tournamentId: matchSnapshot.tournament_id, matchId: matchSnapshot.id, op, message: result?.error ?? "No updated row/result" });
+          router.refresh();
+          return;
+        }
+        if (actionSequence.current.get(matchSnapshot.id) === sequence && result.score) {
+          setOptimisticMatches((current) => ({
+            ...current,
+            [matchSnapshot.id]: { ...optimistic, score: result.score!, status: result.status ?? optimistic.status, winner_team: result.winner_team ?? optimistic.winner_team, timing: result.timing ?? optimistic.timing },
+          }));
+        }
+        notifyLiveDisplayTabs(matchSnapshot.tournament_id);
+        router.refresh();
+      } catch (error) {
+        console.warn("Referee score request failed", error);
+        setSyncWarning("Koneksi terputus; perubahan skor gagal disimpan.");
+        window.setTimeout(() => setSyncWarning(""), 5000);
+        if (actionSequence.current.get(matchSnapshot.id) === sequence) {
+          setOptimisticMatches((current) => { const next = { ...current }; delete next[matchSnapshot.id]; return next; });
+        }
+      }
+    };
+    actionQueue.current = actionQueue.current.then(persist, persist);
   }
 
   if (!activeMatch) {
@@ -312,21 +430,21 @@ export function ProRefereeConsole({
                   ? "Operator telah menandai pertandingan ini sebagai LIVE / Upcoming Next. Mulai dari sini untuk mengaktifkan skor dan stopwatch."
                   : "Mulai dari sini untuk mengaktifkan skor dan stopwatch; display akan langsung mengikuti secara realtime."}</p>
               </div>
-              <fieldset className="pro-first-serve-picker" disabled={pending}>
+              <fieldset className="pro-first-serve-picker">
                 <legend>Hasil tos · servis pertama</legend>
-                <button type="button" className={score.firstServeConfirmed && score.serving === "A" ? "selected" : ""} aria-pressed={score.firstServeConfirmed && score.serving === "A"} onClick={() => sendOp("set_initial_serve", { serving_side: "A" })}>
+                <button type="button" className={`umpire-touch-control ${score.firstServeConfirmed && score.serving === "A" ? "selected" : ""}`} aria-pressed={score.firstServeConfirmed && score.serving === "A"} onClick={() => sendOp("set_initial_serve", { serving_side: "A" })}>
                   Team A · {activeMatch.team_a_name}
                 </button>
-                <button type="button" className={score.firstServeConfirmed && score.serving === "B" ? "selected" : ""} aria-pressed={score.firstServeConfirmed && score.serving === "B"} onClick={() => sendOp("set_initial_serve", { serving_side: "B" })}>
+                <button type="button" className={`umpire-touch-control ${score.firstServeConfirmed && score.serving === "B" ? "selected" : ""}`} aria-pressed={score.firstServeConfirmed && score.serving === "B"} onClick={() => sendOp("set_initial_serve", { serving_side: "B" })}>
                   Team B · {activeMatch.team_b_name}
                 </button>
               </fieldset>
               <div className="pro-start-actions">
                 {!score.firstServeConfirmed && <small>Pilih hasil tos sebelum pertandingan dimulai.</small>}
-                <button type="button" className="primary-button" disabled={pending || !score.firstServeConfirmed} onClick={() => sendOp("start_live")}>
+                <button type="button" className="primary-button umpire-touch-control" disabled={!score.firstServeConfirmed} onClick={() => sendOp("start_live")}>
                   ▶ Mulai Pertandingan & Timer
                 </button>
-                {canSkipZeroZeroGroupMatch && <button type="button" className="pro-skip-match-btn" disabled={pending} onClick={() => {
+                {canSkipZeroZeroGroupMatch && <button type="button" className="pro-skip-match-btn umpire-touch-control" onClick={() => {
                   if (window.confirm(`Lewati Match #${activeMatch.match_number ?? "—"} tanpa skor? Hasilnya bisa dilengkapi nanti di Standings / Bracket.`)) sendOp("skip_group_match");
                 }}>Lewati match 0–0</button>}
               </div>
@@ -365,11 +483,10 @@ export function ProRefereeConsole({
                 </div>
               </div>
 
-              {!score.winner && activeMatch.status === "live" && (
+              {!score.winner && (activeMatch.status === "live" || (activeMatch.status === "scheduled" && score.firstServeConfirmed)) && (
                 <button
                   type="button"
-                  className="pro-point-btn"
-                  disabled={pending}
+                  className="pro-point-btn umpire-touch-control touch-manipulation select-none active:scale-95 transition-transform"
                   onClick={() => sendOp("point_a")}
                 >
                   ＋ 1 POINT TEAM A
@@ -408,11 +525,10 @@ export function ProRefereeConsole({
                 </div>
               </div>
 
-              {!score.winner && activeMatch.status === "live" && (
+              {!score.winner && (activeMatch.status === "live" || (activeMatch.status === "scheduled" && score.firstServeConfirmed)) && (
                 <button
                   type="button"
-                  className="pro-point-btn"
-                  disabled={pending}
+                  className="pro-point-btn umpire-touch-control touch-manipulation select-none active:scale-95 transition-transform"
                   onClick={() => sendOp("point_b")}
                 >
                   ＋ 1 POINT TEAM B
@@ -429,13 +545,13 @@ export function ProRefereeConsole({
           )}
 
           {(activeMatch.status === "live" || activeMatch.status === "paused") && <div className="pro-umpire-actions">
-            {canSkipZeroZeroGroupMatch && <button type="button" className="pro-skip-match-btn" disabled={pending} onClick={() => {
+            {canSkipZeroZeroGroupMatch && <button type="button" className="pro-skip-match-btn umpire-touch-control" onClick={() => {
               if (window.confirm(`Lewati Match #${activeMatch.match_number ?? "—"} tanpa skor? Hasilnya bisa dilengkapi nanti di Standings / Bracket.`)) sendOp("skip_group_match");
             }}>Lewati match 0–0</button>}
             <button
               type="button"
-              className="secondary-button"
-              disabled={pending || score.history.length === 0}
+              className="secondary-button umpire-touch-control"
+              disabled={score.history.length === 0}
               onClick={() => sendOp("undo")}
             >
               ↶ Undo Poin Terakhir
@@ -446,8 +562,7 @@ export function ProRefereeConsole({
                 {timing?.isRunning ? (
                   <button
                     type="button"
-                    className="secondary-button"
-                    disabled={pending}
+                    className="secondary-button umpire-touch-control"
                     onClick={() => sendOp("pause_timer")}
                   >
                     ⏸ Jeda Timer (Break)
@@ -455,8 +570,7 @@ export function ProRefereeConsole({
                 ) : activeMatch.status === "live" || activeMatch.status === "paused" ? (
                   <button
                     type="button"
-                    className="secondary-button active-toggle"
-                    disabled={pending}
+                    className="secondary-button active-toggle umpire-touch-control"
                     onClick={() => sendOp("resume_timer")}
                   >
                     ▶ Lanjut Timer
@@ -465,8 +579,7 @@ export function ProRefereeConsole({
 
                 <button
                   type="button"
-                  className="secondary-button"
-                  disabled={pending}
+                  className="secondary-button umpire-touch-control"
                   onClick={() => sendOp("toggle_serve")}
                 >
                   ⇄ Pindah Giliran Servis
@@ -475,24 +588,24 @@ export function ProRefereeConsole({
                 <details className="wo-dropdown">
                   <summary>Keputusan Khusus (WO / Retire)</summary>
                   <div className="wo-menu">
-                    <button type="button" disabled={pending} onClick={() => sendOp("walkover_a")}>
+                    <button type="button" className="umpire-touch-control" onClick={() => sendOp("walkover_a")}>
                       Walkover → {activeMatch.team_a_name.split(" (")[0]} Menang
                     </button>
-                    <button type="button" disabled={pending} onClick={() => sendOp("walkover_b")}>
+                    <button type="button" className="umpire-touch-control" onClick={() => sendOp("walkover_b")}>
                       Walkover → {activeMatch.team_b_name.split(" (")[0]} Menang
                     </button>
-                    <button type="button" disabled={pending} onClick={() => sendOp("retire_a")}>
+                    <button type="button" className="umpire-touch-control" onClick={() => sendOp("retire_a")}>
                       Team A Retire (Team B Menang)
                     </button>
-                    <button type="button" disabled={pending} onClick={() => sendOp("retire_b")}>
+                    <button type="button" className="umpire-touch-control" onClick={() => sendOp("retire_b")}>
                       Team B Retire (Team A Menang)
                     </button>
                   </div>
                 </details>
                 <button
                   type="button"
-                  className="secondary-button"
-                  disabled={pending || !determinePointsLeader(score)}
+                  className="secondary-button umpire-touch-control"
+                  disabled={!determinePointsLeader(score)}
                   title={!determinePointsLeader(score) ? "Skor set, game, dan poin masih imbang." : undefined}
                   onClick={() => sendOp("finish_by_points")}
                 >
@@ -515,8 +628,7 @@ export function ProRefereeConsole({
             {activeMatch.status === "scheduled" && (
               <button
                 type="button"
-                className="primary-button"
-                disabled={pending}
+                className="primary-button umpire-touch-control"
                 onClick={() => sendOp("start_live")}
               >
                 ▶ Set Match Live
@@ -531,8 +643,8 @@ export function ProRefereeConsole({
                 }}
                 className="winner-inline-form"
               >
-                <input name="winner_team" type="text" placeholder="Nama tim pemenang" required disabled={pending} />
-                <button type="submit" className="primary-button" disabled={pending}>
+                <input name="winner_team" type="text" placeholder="Nama tim pemenang" required />
+                <button type="submit" className="primary-button umpire-touch-control">
                   Selesaikan Match
                 </button>
               </form>
@@ -540,6 +652,7 @@ export function ProRefereeConsole({
           </div>
         </section>
       )}
+      {syncWarning && <div className="referee-sync-toast" role="alert">{syncWarning}</div>}
       {scoreNotice?.matchId === activeMatch.id && (
         <div role="dialog" aria-modal="true" aria-labelledby="score-notice-title" className="pro-score-notice-backdrop">
           <section className="pro-score-notice">
@@ -549,7 +662,7 @@ export function ProRefereeConsole({
             {scoreNotice.scoreText && <p>Skor set: <b>{scoreNotice.scoreText}</b></p>}
             {scoreNotice.winner && <p>Pemenang: <b>{scoreNotice.winner}</b></p>}
             <div className="pro-score-notice-actions">
-              <button type="button" className="secondary-button" disabled={pending || !score?.history.length} onClick={() => { setScoreNotice(null); sendOp("undo"); }}>↶ Undo Point</button>
+              <button type="button" className="secondary-button umpire-touch-control" disabled={!score?.history.length} onClick={() => { setScoreNotice(null); sendOp("undo"); }}>↶ Undo Point</button>
               <button type="button" className="primary-button" onClick={() => setScoreNotice(null)}>Lanjut</button>
             </div>
           </section>

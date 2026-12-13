@@ -273,6 +273,7 @@ let courtsWithBusyReferee = new Set<string>();
               label: c.court_name ?? `Court ${c.court_number}`,
             }))}
             isDemo={true}
+            canDeleteMatch={["super_admin", "operator", "tournament_operator"].includes(profile.role)}
             readOnly
           />
         </>
@@ -501,6 +502,7 @@ let courtsWithBusyReferee = new Set<string>();
             isDemo={false}
             canAssignCourt
             canManageSchedule
+            canDeleteMatch={["super_admin", "operator", "tournament_operator"].includes(profile.role)}
             readOnly
           />
         )}

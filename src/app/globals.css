@@ -272,6 +272,13 @@
 .pro-point-btn:hover{filter:brightness(1.05)}
 .pro-point-btn:active{transform:scale(.985)}
 .pro-point-btn:disabled{opacity:.55;cursor:wait}
+.pro-umpire-wrap button{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;transition:transform .1s ease,filter .14s ease}
+.pro-umpire-wrap button:active{transform:scale(.96)}
+.touch-manipulation{touch-action:manipulation}
+.select-none{user-select:none;-webkit-user-select:none}
+.active\:scale-95:active{transform:scale(.95)}
+.transition-transform{transition:transform .1s ease}
+.referee-sync-toast{position:fixed;top:14px;right:14px;z-index:1000;width:fit-content;max-width:min(420px,calc(100vw - 28px));padding:9px 12px;border:1px solid #9b6838;border-radius:8px;background:#342517;color:#ffd7a4;font-size:12px;box-shadow:0 4px 18px #0006}
 .pro-umpire-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-top:6px;border-top:1px solid #232b24}
 .pro-umpire-actions .secondary-button{cursor:pointer}
 .pro-winner-banner{font-size:13px;padding:12px 14px}

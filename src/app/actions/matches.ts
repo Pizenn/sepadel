@@ -427,7 +427,7 @@ export async function updateMatchScoreAction(formData: FormData) {
       revalidatePath("/scoring");
       revalidatePath("/live-display");
       revalidatePath("/dashboard");
-      return;
+      return { ok: true, score: match.score, status: match.status, winner_team: match.winner_team, timing: match.timing };
     }
     if (op === "set_initial_serve" && (profile.role !== "referee" || match.status !== "scheduled")) return;
 
@@ -446,7 +446,7 @@ export async function updateMatchScoreAction(formData: FormData) {
       if (effectiveRefereeId !== profile.id) return;
     }
     if (["point_a", "point_b", "toggle_serve", "walkover_a", "walkover_b", "retire_a", "retire_b", "finish_by_points"].includes(op)
-      && match.status !== "live") return;
+      && match.status !== "live" && !(["point_a", "point_b"].includes(op) && match.status === "scheduled" && match.score.firstServeConfirmed)) return;
 
     const nowMs = Date.now();
     const startTimerIfNeeded = () => {
@@ -598,7 +598,7 @@ export async function updateMatchScoreAction(formData: FormData) {
     revalidatePath("/scoring");
     revalidatePath("/live-display");
     revalidatePath("/dashboard");
-    return;
+    return { ok: true, score: match.score, status: match.status, winner_team: match.winner_team, timing: match.timing };
   }
 
   const supabase = await createClient();
@@ -617,8 +617,9 @@ export async function updateMatchScoreAction(formData: FormData) {
   const effectiveRefereeId = match.assigned_referee_id ?? assignedCourt?.assigned_referee ?? null;
   if (profile.role === "referee" && effectiveRefereeId !== profile.id) return;
   if (op === "set_initial_serve" && (profile.role !== "referee" || match.status !== "scheduled")) return;
+  const score = normalizeMatchScoreState(match.score_state, match.category ?? match.bracket_category, match.round_name);
   if (["point_a", "point_b", "toggle_serve", "walkover_a", "walkover_b", "retire_a", "retire_b", "finish_by_points"].includes(op)
-    && match.status !== "live") return;
+    && match.status !== "live" && !(["point_a", "point_b"].includes(op) && match.status === "scheduled" && score.firstServeConfirmed)) return;
 
   if (op === "start_live") {
     if (match.status !== "scheduled" || !match.court_id || !teamA || !teamB) return;
@@ -640,7 +641,6 @@ export async function updateMatchScoreAction(formData: FormData) {
     }
   }
 
-  const score = normalizeMatchScoreState(match.score_state, match.category ?? match.bracket_category, match.round_name);
   if (op === "skip_group_match") {
     if (match.stage !== "group" || !["scheduled", "live", "paused"].includes(match.status) || !isUnplayedScore(score)) return;
     const { data: skipped, error } = await supabase.from("matches").update({
@@ -654,14 +654,15 @@ export async function updateMatchScoreAction(formData: FormData) {
     }).eq("id", matchId).eq("tournament_id", tournamentId).eq("state_version", match.state_version).select("id").maybeSingle();
     if (error || !skipped) {
       if (error) console.error("Skip group stage match failed:", error.code, error.message);
-      return;
+      else console.warn("Skip group stage match affected zero rows", { tournamentId, matchId });
+      return { ok: false, error: "Match belum tersimpan. Refresh data dan coba lagi." };
     }
     revalidatePath(`/tournaments/${tournamentId}/matches`);
     revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
     revalidatePath("/scoring");
     revalidatePath("/live-display");
     revalidatePath("/dashboard");
-    return;
+    return { ok: true, score: { ...score, manualSkipped: true }, status: "cancelled", winner_team: null };
   }
   if (op === "start_live" && !score.firstServeConfirmed) return;
   if (score.winner && op !== "undo") return;
@@ -713,27 +714,35 @@ export async function updateMatchScoreAction(formData: FormData) {
   } else if (op === "pause_timer") {
     const pausedAt = new Date().toISOString();
     if (match.started_at) timerAccumulatedMs += Math.max(0, Date.parse(pausedAt) - Date.parse(match.started_at));
-    const { error } = await supabase.from("matches").update({
+    const { data: updated, error } = await supabase.from("matches").update({
       status: "paused",
       started_at: null,
       timer_accumulated_ms: timerAccumulatedMs,
       timer_paused_at: pausedAt,
       state_version: Number(match.state_version ?? 0) + 1,
-    }).eq("id", matchId).eq("state_version", match.state_version);
-    if (error) console.error("Pause match timer failed:", error.code, error.message);
+    }).eq("id", matchId).eq("tournament_id", tournamentId).eq("state_version", match.state_version).select("id").maybeSingle();
+    if (error || !updated) {
+      if (error) console.error("Pause match timer failed:", error.code, error.message);
+      else console.warn("Pause match timer affected zero rows", { tournamentId, matchId });
+      return { ok: false, error: "Timer belum tersimpan. Coba lagi." };
+    }
     revalidatePath("/scoring"); revalidatePath("/dashboard"); revalidatePath("/live-display");
-    return;
+    return { ok: true, score, status: "paused", winner_team: null, timing: { startedAtMs: null, accumulatedMs: timerAccumulatedMs, isRunning: false, endedAtMs: null } };
   } else if (op === "resume_timer") {
     const resumedAt = new Date().toISOString();
-    const { error } = await supabase.from("matches").update({
+    const { data: updated, error } = await supabase.from("matches").update({
       status: "live",
       started_at: resumedAt,
       timer_paused_at: null,
       state_version: Number(match.state_version ?? 0) + 1,
-    }).eq("id", matchId).eq("state_version", match.state_version);
-    if (error) console.error("Resume match timer failed:", error.code, error.message);
+    }).eq("id", matchId).eq("tournament_id", tournamentId).eq("state_version", match.state_version).select("id").maybeSingle();
+    if (error || !updated) {
+      if (error) console.error("Resume match timer failed:", error.code, error.message);
+      else console.warn("Resume match timer affected zero rows", { tournamentId, matchId });
+      return { ok: false, error: "Timer belum tersimpan. Coba lagi." };
+    }
     revalidatePath("/scoring"); revalidatePath("/dashboard"); revalidatePath("/live-display");
-    return;
+    return { ok: true, score, status: "live", winner_team: null, timing: { startedAtMs: Date.now(), accumulatedMs: timerAccumulatedMs, isRunning: true, endedAtMs: null } };
   } else return;
 
   if (nextScore.winner) {
@@ -755,7 +764,11 @@ export async function updateMatchScoreAction(formData: FormData) {
     timer_paused_at: nextScore.winner || nextStatus === "live" ? null : match.timer_paused_at,
     winner_team: nextScore.winner ? (nextScore.winner === "A" ? teamA?.team_name : teamB?.team_name) ?? null : null,
   }).eq("id", matchId).eq("tournament_id", tournamentId).eq("state_version", match.state_version).select("id").maybeSingle();
-  if (updateError || !updated) return;
+  if (updateError || !updated) {
+    if (updateError) console.error("Save referee score failed:", updateError.code, updateError.message);
+    else console.warn("Save referee score affected zero rows (RLS, stale state_version, or match id mismatch)", { tournamentId, matchId, expectedStateVersion: match.state_version });
+    return { ok: false, error: "Skor belum tersimpan. Periksa koneksi lalu coba lagi." };
+  }
 
   if (nextScore.winner && match.next_match_id && match.next_match_side) {
     const winningTeam = nextScore.winner === "A" ? teamA : teamB;
@@ -784,6 +797,18 @@ export async function updateMatchScoreAction(formData: FormData) {
   revalidatePath("/scoring");
   revalidatePath("/live-display");
   revalidatePath("/dashboard");
+  return {
+    ok: true,
+    score: nextScore,
+    status: nextStatus,
+    winner_team: nextScore.winner ? (nextScore.winner === "A" ? teamA?.team_name : teamB?.team_name) ?? null : null,
+    timing: {
+      startedAtMs: startedAt ? Date.parse(startedAt) : null,
+      accumulatedMs: timerAccumulatedMs,
+      isRunning: Boolean(startedAt),
+      endedAtMs: finishedAt ? Date.parse(finishedAt) : null,
+    },
+  };
 }
 
 export type GroupStageResultEdit = { ok: boolean; message: string };
@@ -1435,6 +1460,8 @@ export async function deleteMatchAction(formData: FormData) {
   const tournamentId = String(formData.get("tournament_id") ?? "");
   const matchId = String(formData.get("match_id") ?? "");
   if (!tournamentId || !matchId) return;
+  const access = await getTournamentAccess(tournamentId);
+  if (access.profile.id !== profile.id || !canScheduleRole(access.profile.role)) return;
 
   if (isDemo) {
     const store = getDemoStore();
@@ -1444,9 +1471,10 @@ export async function deleteMatchAction(formData: FormData) {
     addDemoAuditLog(tournamentId, profile.role, "MATCH_DELETED", `Menghapus match (${matchId.slice(0, 8)}).`);
   } else {
     const supabase = await createClient();
-    const { error } = await supabase.from("matches").delete().eq("id", matchId).eq("tournament_id", tournamentId);
-    if (error) {
-      console.error("Delete match failed:", error.code, error.message);
+    const { data: deleted, error } = await supabase.from("matches").delete().eq("id", matchId).eq("tournament_id", tournamentId).select("id").maybeSingle();
+    if (error || !deleted) {
+      if (error) console.error("Delete match failed:", error.code, error.message);
+      else console.warn("Delete match affected zero rows", { tournamentId, matchId });
       return;
     }
   }

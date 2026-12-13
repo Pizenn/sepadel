@@ -282,11 +282,13 @@ export function MatchScoringConsole({
                   {!match.scheduled_at && match.schedule_note && <span>{match.schedule_note}</span>}
                 </div>
               </div>
-              {!readOnly && canDeleteMatch && (
-                <form action={deleteMatchAction}>
+              {canDeleteMatch && (
+                <form action={deleteMatchAction} onSubmit={(event) => {
+                  if (!window.confirm(`Hapus Match #${match.match_number ?? "—"} dari jadwal turnamen?`)) event.preventDefault();
+                }}>
                   <input type="hidden" name="tournament_id" value={match.tournament_id} />
                   <input type="hidden" name="match_id" value={match.id} />
-                  <button type="submit" className="mini-danger-btn" title="Hapus match">Hapus</button>
+                  <button type="submit" className="mini-danger-btn" title="Hapus match">Hapus match</button>
                 </form>
               )}
             </header>
