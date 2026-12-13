@@ -280,6 +280,9 @@ export async function updateMatchScoreAction(formData: FormData) {
 
     const match = store.matches.find((m) => m.id === matchId && m.tournament_id === tournamentId);
     if (!match) return;
+    // Always score against the authoritative category/stage rules, including
+    // matches created before the current rules were standardized.
+    match.score = normalizeScoreState(match.score, getCategoryScoringRules(match.category ?? null, matchStageFromRound(match.round_name)));
     if (op === "start_live" && profile.role !== "referee") return;
     if (op === "skip_group_match") {
       if (match.stage !== "group" || !["scheduled", "live", "paused"].includes(match.status) || !isUnplayedScore(match.score)) return;
@@ -470,7 +473,7 @@ export async function updateMatchScoreAction(formData: FormData) {
 
   const supabase = await createClient();
   const { data: match, error: readError } = await supabase.from("matches")
-    .select("id, match_number, round_name, category, bracket_category, stage, status, court_id, assigned_referee_id, score_state, state_version, scoring_mode, sets_to_win, started_at, finished_at, timer_accumulated_ms, timer_paused_at, next_match_id, next_match_side, team_a:teams!matches_team_a_fkey(id, team_name), team_b:teams!matches_team_b_fkey(id, team_name)")
+    .select("id, match_number, round_name, category, bracket_category, stage, status, court_id, assigned_referee_id, score_state, state_version, scoring_mode, sets_to_win, tiebreak_points, started_at, finished_at, timer_accumulated_ms, timer_paused_at, next_match_id, next_match_side, team_a:teams!matches_team_a_fkey(id, team_name), team_b:teams!matches_team_b_fkey(id, team_name)")
     .eq("id", matchId).eq("tournament_id", tournamentId).maybeSingle();
   if (readError || !match) return;
   if (profile.role === "referee" && !["scheduled", "live", "paused"].includes(match.status) && !(op === "undo" && match.status === "completed")) return;
@@ -612,6 +615,9 @@ export async function updateMatchScoreAction(formData: FormData) {
   }
   const { data: updated, error: updateError } = await supabase.from("matches").update({
     score_state: nextScore,
+    scoring_mode: nextScore.scoringMode,
+    sets_to_win: nextScore.setsToWin,
+    tiebreak_points: nextScore.tieBreakPoints,
     state_version: Number(match.state_version ?? 0) + 1,
     status: nextStatus,
     started_at: startedAt,
@@ -921,7 +927,10 @@ export async function resetKnockoutSimulationAction(formData: FormData) {
       if (!isBye) {
         match.status = "scheduled";
         match.winner_team = null;
-        match.score = createInitialScoreState({ scoringMode: match.score.scoringMode, setsToWin: match.score.setsToWin, serving: match.score.serving });
+        match.score = createInitialScoreState({
+          ...getCategoryScoringRules(match.category ?? null, matchStageFromRound(match.round_name)),
+          serving: match.score.serving,
+        });
         match.timing = { startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null };
         match.referee_id_at_start = null;
         match.referee_name_at_start = null;
@@ -950,7 +959,7 @@ export async function resetKnockoutSimulationAction(formData: FormData) {
   } else {
     const supabase = await createClient();
     const { data: knockout, error } = await supabase.from("matches")
-      .select("id, status, bracket_round_index, match_number, team_a, team_b, winner_team, score_state, scoring_mode, sets_to_win, tiebreak_points, state_version, next_match_id, next_match_side")
+      .select("id, status, round_name, category, bracket_category, bracket_round_index, match_number, team_a, team_b, winner_team, score_state, scoring_mode, sets_to_win, tiebreak_points, state_version, next_match_id, next_match_side")
       .eq("tournament_id", tournamentId).not("bracket_round_index", "is", null);
     if (error || !knockout?.length || knockout.some((match) => match.status === "live" || match.status === "paused")) return;
     const byeWinners = new Map(knockout.filter((match) => (match.score_state as MatchScoreState | null)?.winReason === "walkover" && match.winner_team).map((match) => [String(match.id), String(match.winner_team)]));
@@ -964,11 +973,7 @@ export async function resetKnockoutSimulationAction(formData: FormData) {
       const update: Record<string, unknown> = {
         status: isBye ? "completed" : "scheduled",
         winner_team: isBye ? match.winner_team : null,
-        score_state: isBye ? match.score_state : createInitialScoreState({
-          scoringMode: match.scoring_mode === "advantage" ? "advantage" : "golden_point",
-          setsToWin: Number(match.sets_to_win) === 1 ? 1 : 2,
-          tieBreakPoints: Number(match.tiebreak_points) === 10 ? 10 : 7,
-        }),
+        score_state: match.score_state,
         state_version: Number(match.state_version ?? 0) + 1,
         started_at: null,
         finished_at: null,
@@ -979,6 +984,13 @@ export async function resetKnockoutSimulationAction(formData: FormData) {
         warmup_started_at: null,
         warmup_ends_at: null,
       };
+      const rules = getCategoryScoringRules(match.bracket_category ?? match.category, matchStageFromRound(match.round_name));
+      if (!isBye) {
+        update.score_state = createInitialScoreState({ ...rules, serving: "A" });
+        update.scoring_mode = rules.scoringMode;
+        update.sets_to_win = rules.setsToWin;
+        update.tiebreak_points = rules.tieBreakPoints;
+      }
       if (round > 0) {
         update.team_a = null;
         update.team_b = null;
@@ -1046,13 +1058,9 @@ export async function resetMatchesSimulationAction(formData: FormData) {
       if (isBye) continue;
       match.status = "scheduled";
       match.winner_team = null;
+      const rules = getCategoryScoringRules(match.category ?? null, matchStageFromRound(match.round_name));
       match.score = createInitialScoreState({
-        scoringMode: match.score.scoringMode,
-        setsToWin: match.score.setsToWin,
-        targetGames: match.score.targetGames,
-        tieBreakAt: match.score.tieBreakAt,
-        tieBreakPoints: match.score.tieBreakPoints,
-        decidingMatchTieBreak: match.score.decidingMatchTieBreak,
+        ...rules,
         serving: "A",
       });
       match.timing = { startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null };
@@ -1097,10 +1105,10 @@ export async function resetMatchesSimulationAction(formData: FormData) {
       const rules = getCategoryScoringRules(category, matchStageFromRound(match.round_name));
       const current = normalizeScoreState(match.score_state, {
         scoringMode: match.scoring_mode === "advantage" ? "advantage" : rules.scoringMode,
-        setsToWin: Number(match.sets_to_win) === 1 ? 1 : rules.setsToWin,
+        setsToWin: rules.setsToWin,
         targetGames: rules.targetGames,
         tieBreakAt: rules.tieBreakAt,
-        tieBreakPoints: Number(match.tiebreak_points) === 10 ? 10 : rules.tieBreakPoints,
+        tieBreakPoints: rules.tieBreakPoints,
         decidingMatchTieBreak: rules.decidingMatchTieBreak,
       });
       const update: Record<string, unknown> = {
@@ -1115,6 +1123,9 @@ export async function resetMatchesSimulationAction(formData: FormData) {
           decidingMatchTieBreak: current.decidingMatchTieBreak,
           serving: "A",
         }),
+        scoring_mode: rules.scoringMode,
+        sets_to_win: rules.setsToWin,
+        tiebreak_points: rules.tieBreakPoints,
         state_version: Number(match.state_version ?? 0) + 1,
         started_at: null,
         finished_at: null,
@@ -1612,7 +1623,7 @@ export async function generateKnockoutBracketAction(
           team_a_name: oneTeam(match.team_a_row)?.team_name ?? null,
           team_b_name: oneTeam(match.team_b_row)?.team_name ?? null,
           winner_team: match.winner_team,
-          score: normalizeScoreState(match.score_state),
+          score: normalizeScoreState(match.score_state, getCategoryScoringRules(category, "group")),
         })));
         qualifiers.push(...standings.slice(0, 2).map((row) => ({ id: row.teamId, team_name: row.teamName, category })));
       }
@@ -1622,7 +1633,7 @@ export async function generateKnockoutBracketAction(
         const teams = groupedTeams.get(groupName) ?? [];
         const matches = (groupMatchesResult.data ?? []).filter((match) => match.group_name === groupName);
         const oneTeam = (value: unknown) => Array.isArray(value) ? (value[0] as { team_name?: string } | undefined) : value as { team_name?: string } | null;
-        return calculateStandings(teams.map((team) => ({ id: team.id, team_name: team.team_name, category: team.category })), matches.map((match) => ({ status: match.status, team_a_id: match.team_a, team_b_id: match.team_b, team_a_name: oneTeam(match.team_a_row)?.team_name ?? null, team_b_name: oneTeam(match.team_b_row)?.team_name ?? null, winner_team: match.winner_team, score: normalizeScoreState(match.score_state) }))).slice(0, 2);
+        return calculateStandings(teams.map((team) => ({ id: team.id, team_name: team.team_name, category: team.category })), matches.map((match) => ({ status: match.status, team_a_id: match.team_a, team_b_id: match.team_b, team_a_name: oneTeam(match.team_a_row)?.team_name ?? null, team_b_name: oneTeam(match.team_b_row)?.team_name ?? null, winner_team: match.winner_team, score: normalizeScoreState(match.score_state, getCategoryScoringRules(category, "group")) }))).slice(0, 2);
       });
       const crossSeeded: { id: string; team_name: string; category: string | null }[] = [];
       for (let index = 0; index < groupOrder.length; index += 2) {

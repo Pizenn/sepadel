@@ -1,6 +1,6 @@
 import type { EditorConfig } from "./branding-studio-editor";
 import type { LiveCourtCardData } from "@/lib/live-display/data";
-import { formatBracketRoundLabel } from "@/lib/padel/bracket";
+import { matchStageFromRound, matchStageLabel } from "@/lib/padel/categories";
 
 export type DisplayMedia = HTMLImageElement | HTMLVideoElement;
 export type DisplayMediaCache = Map<string, DisplayMedia>;
@@ -125,13 +125,14 @@ export function renderEventDisplayCanvas(
       else if (element.type === "custom-text") text = element.content ?? element.name;
       else if (element.type === "footer") {
         const liveTicker = courts.filter((item) => item.matchStatus !== "idle").map((item) => {
-          const round = item.roundName ? ` · ${formatBracketRoundLabel(item.roundName)}` : "";
+          const round = item.roundName ? ` · ${matchStageLabel(matchStageFromRound(item.roundName))}` : "";
           if (item.matchStatus === "completed") return `${item.courtName}${round}: PEMENANG ${compactDisplayName(item.winnerName ?? "BELUM DITENTUKAN")}`;
           if (item.matchStatus === "upcoming") {
             return `${item.courtName}${round}: UPCOMING NEXT · ${compactDisplayName(item.teamA)} vs ${compactDisplayName(item.teamB)}`;
           }
           const score = `${item.currentGames?.a ?? 0}-${item.currentGames?.b ?? 0} ${item.pointsA}-${item.pointsB}`;
-          return `${item.courtName}${round}: ${compactDisplayName(item.teamA)} vs ${compactDisplayName(item.teamB)} · ${score}`;
+          const phase = item.isMatchTieBreak ? " · SUPER TIE-BREAK" : item.isTieBreak ? " · TIE-BREAK" : "";
+          return `${item.courtName}${round}: ${compactDisplayName(item.teamA)} vs ${compactDisplayName(item.teamB)} · ${score}${phase}`;
         }).join("     •     ");
         text = config.footerText.trim() || liveTicker || "LIVE SCORES  •  PERTANDINGAN AKAN TAMPIL DI SINI";
       }
@@ -145,12 +146,12 @@ export function renderEventDisplayCanvas(
       else if (element.type === "scoreboard") text = "";
       else if (element.type === "supporting-info") text = court
         ? court.matchStatus === "completed"
-          ? `${court.roundName ? `BABAK ${formatBracketRoundLabel(court.roundName)} · ` : ""}PEMENANG · ${compactDisplayName(court.winnerName || "BELUM DITENTUKAN").toUpperCase()}`
+          ? `${court.roundName ? `${matchStageLabel(matchStageFromRound(court.roundName))} · ` : ""}PEMENANG · ${compactDisplayName(court.winnerName || "BELUM DITENTUKAN").toUpperCase()}`
           : court.matchStatus === "idle"
           ? "COURT SIAP · MENUNGGU MATCH"
           : court.matchStatus === "upcoming"
-          ? `UPCOMING NEXT${court.roundName ? ` · BABAK ${formatBracketRoundLabel(court.roundName)}` : ""}`
-          : `${court.roundName ? `BABAK ${formatBracketRoundLabel(court.roundName)} · ` : ""}${court.sets.length ? `SETS ${court.sets.map(({ a, b }) => `${a}–${b}`).join(" / ")} · ` : ""}${court.matchStatus.toUpperCase()} · SERVE ${court.serving ?? "A"}${court.matchStatus === "live" ? " · IN PLAY" : ""}`
+          ? `UPCOMING NEXT${court.roundName ? ` · ${matchStageLabel(matchStageFromRound(court.roundName))}` : ""}${court.scoringRuleLabel ? ` · ${court.scoringRuleLabel}` : ""}`
+          : `${court.roundName ? `${matchStageLabel(matchStageFromRound(court.roundName))} · ` : ""}${court.isMatchTieBreak ? "SUPER TIE-BREAK · " : court.isTieBreak ? "TIE-BREAK · " : ""}${court.sets.length ? `SETS ${court.sets.map(({ a, b }) => `${a}–${b}`).join(" / ")} · ` : ""}${court.matchStatus.toUpperCase()} · SERVE ${court.serving ?? "A"}${court.matchStatus === "live" ? ` · IN PLAY · ${court.scoringRuleLabel}` : ""}`
         : "BELUM ADA DATA MATCH";
       else if (element.type === "match-timer") {
         const timing = court?.timing;

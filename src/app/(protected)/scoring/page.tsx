@@ -4,7 +4,8 @@ import { getDemoStore } from "@/lib/demo/store";
 import { PageHeading } from "@/components/app-shell";
 import { MatchScoringConsole, type ScoringMatchItem } from "@/components/match-scoring-console";
 import { ProRefereeConsole } from "@/components/pro-referee-console";
-import type { MatchScoreState } from "@/lib/padel/scoring";
+import { normalizeScoreState, type MatchScoreState } from "@/lib/padel/scoring";
+import { getCategoryScoringRules, matchStageFromRound } from "@/lib/padel/categories";
 import { readLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
 
 export const instant = false;
@@ -75,7 +76,9 @@ export default async function ScoringPage() {
         const order: Record<string, number> = { live: 0, scheduled: 1, completed: 2 };
         return (order[a.status] ?? 3) - (order[b.status] ?? 3);
       })
-      .map((m) => ({
+      .map((m) => {
+        const rules = getCategoryScoringRules(m.category ?? null, matchStageFromRound(m.round_name));
+        return ({
         id: m.id,
         tournament_id: m.tournament_id,
         tournament_name: tMap.get(m.tournament_id),
@@ -100,10 +103,11 @@ export default async function ScoringPage() {
         team_a_name: m.team_a_name,
         team_b_name: m.team_b_name,
         winner_team: m.winner_team,
-        score: m.score,
+        score: normalizeScoreState(m.score, rules),
         timing: m.timing,
         finished_at: m.timing.endedAtMs ? new Date(m.timing.endedAtMs).toISOString() : null,
-      }));
+      });
+      });
   } else {
     const supabase = await createClient();
     const [{ data: tData }, { data: cData }, { data: mData }, { data: brandingRows }] = await Promise.all([
@@ -187,6 +191,8 @@ export default async function ScoringPage() {
       .map((m) => {
         const teamA = getJoinedTeam(m.team_a);
         const teamB = getJoinedTeam(m.team_b);
+        const category = teamA?.category ?? teamB?.category ?? null;
+        const rules = getCategoryScoringRules(category, matchStageFromRound(m.round_name));
         return {
         id: String(m.id),
         tournament_id: String(m.tournament_id),
@@ -206,7 +212,7 @@ export default async function ScoringPage() {
         display_selected: displayMatchIds.has(String(m.id)),
         scheduled_at: m.scheduled_at ? String(m.scheduled_at) : null,
         schedule_note: null,
-        category: teamA?.category ?? teamB?.category ?? null,
+        category,
         group_name: m.group_name,
         participant_format: teamA?.player_a_id && !teamA.player_b_id ? "solo" : "team",
         team_a_name: teamA?.team_name ?? "Team A",
@@ -215,7 +221,7 @@ export default async function ScoringPage() {
           : m.score_state?.winner === "A" ? teamA?.team_name ?? null
             : m.score_state?.winner === "B" ? teamB?.team_name ?? null
               : null,
-        score: m.score_state,
+        score: normalizeScoreState(m.score_state, { ...rules, scoringMode: m.scoring_mode === "advantage" ? "advantage" : rules.scoringMode }),
         finished_at: m.finished_at ? String(m.finished_at) : null,
         timing: m.status === "completed" || m.started_at || m.timer_accumulated_ms ? {
           startedAtMs: m.status === "live" && m.started_at ? Date.parse(m.started_at) : null,

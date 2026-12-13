@@ -14,16 +14,6 @@ export function categoryLabel(category: string | null | undefined) {
   return TOURNAMENT_CATEGORIES.find((item) => item.id === category)?.label ?? category ?? "Tanpa kategori";
 }
 
-export function matchStageFromRound(round: string | null | undefined): MatchStage {
-  const value = (round ?? "").toLowerCase().replaceAll(" ", "_");
-  if (value.includes("third") || value.includes("juara_3")) return "third_place";
-  if (value.includes("final") && !value.includes("semi")) return "final";
-  if (value.includes("semi")) return "semifinal";
-  if (value.includes("quarter") || value.includes("8_besar")) return "quarterfinal";
-  if (value.includes("round_of_16") || value.includes("16_besar")) return "round_of_16";
-  return "group";
-}
-
 export type CategoryScoringRules = {
   scoringMode: ScoringMode;
   setsToWin: 1 | 2;
@@ -33,8 +23,50 @@ export type CategoryScoringRules = {
   decidingMatchTieBreak: boolean;
 };
 
-export function getCategoryScoringRules(category: string | null | undefined, stage: MatchStage): CategoryScoringRules {
-  const lowerBronze = category === "lower_bronze_mens" || category === "lower_bronze_womens";
+export type MatchRuleConfig = CategoryScoringRules & {
+  division: string | null;
+  stage: MatchStage;
+  stageLabel: string;
+  totalSets: 1 | 3;
+  gamesToWinSet: 4 | 5 | 6 | 8;
+  hasTieBreak: boolean;
+  tieBreakTriggerAt: number | null;
+  tieBreakTargetPoints: 7;
+  hasSuperTieBreakSet3: boolean;
+  superTieBreakTargetPoints: 10;
+  ruleLabel: string;
+};
+
+export function matchStageFromRound(round: string | null | undefined): MatchStage {
+  const value = (round ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  if (/third place|juara\s*3|perebutan juara 3/.test(value)) return "third_place";
+  if (/round of 16|16 besar/.test(value)) return "round_of_16";
+  if (/quarter.?final|8 besar|perempat final/.test(value)) return "quarterfinal";
+  if (/semi.?final/.test(value)) return "semifinal";
+  if (/^final(?:\s|$|#)/.test(value) || /\bbabak final\b/.test(value)) return "final";
+  return "group";
+}
+
+export function matchStageLabel(stage: MatchStage): string {
+  switch (stage) {
+    case "group": return "Babak Grup";
+    case "round_of_16": return "16 Besar";
+    case "quarterfinal": return "8 Besar (Perempat Final)";
+    case "semifinal": return "Semi Final";
+    case "third_place": return "Juara 3";
+    case "final": return "Final";
+  }
+}
+
+export function getMatchRuleConfig(category: string | null | undefined, stage: MatchStage | string): MatchRuleConfig {
+  const canonicalStage = typeof stage === "string" && ["group", "round_of_16", "quarterfinal", "semifinal", "final", "third_place"].includes(stage)
+    ? stage as MatchStage
+    : matchStageFromRound(stage);
+  const categoryKey = (category ?? "").toLowerCase().replace(/['’]/g, "").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  const lowerBronze = categoryKey.includes("lower bronze") && (categoryKey.includes("men") || categoryKey.includes("women"));
+  const mixtaMens = categoryKey === "mixta mens" || categoryKey.includes("mixta men") || categoryKey.includes("mixta mens");
+  const mixtaWomens = categoryKey === "mixta womens" || categoryKey.includes("mixta women");
   const rules: CategoryScoringRules = {
     scoringMode: "golden_point",
     setsToWin: 1,
@@ -45,30 +77,47 @@ export function getCategoryScoringRules(category: string | null | undefined, sta
   };
 
   if (lowerBronze) {
-    rules.targetGames = stage === "group" || stage === "round_of_16" || stage === "quarterfinal" || stage === "third_place" ? 4 : stage === "semifinal" ? 5 : 6;
-    rules.tieBreakAt = stage === "final" ? 6 : null;
-    return rules;
-  }
-
-  if (category === "mixta_mens" || category === "mixta_womens") {
-    if (stage === "final" && category === "mixta_mens") {
+    rules.targetGames = canonicalStage === "group" || canonicalStage === "round_of_16" || canonicalStage === "quarterfinal" || canonicalStage === "third_place" ? 4 : canonicalStage === "semifinal" ? 5 : 6;
+    rules.tieBreakAt = canonicalStage === "final" ? 6 : null;
+  } else if (mixtaMens || mixtaWomens) {
+    if (canonicalStage === "final" && mixtaMens) {
       rules.setsToWin = 2;
       rules.decidingMatchTieBreak = true;
       rules.tieBreakAt = 6;
-      // Regular sets still use a 7-point tie-break; the deciding match
-      // tie-break is handled as 10 points by the scoring engine.
-      rules.tieBreakPoints = 7;
-      return rules;
-    }
-    if (stage === "final" && category === "mixta_womens") {
+    } else if (canonicalStage === "final" && mixtaWomens) {
       rules.targetGames = 8;
       rules.tieBreakAt = 8;
-      return rules;
+    } else {
+      rules.targetGames = 6;
+      rules.tieBreakAt = canonicalStage === "semifinal" ? 6 : null;
     }
-    rules.targetGames = 6;
-    rules.tieBreakAt = stage === "semifinal" ? 6 : null;
   }
-  return rules;
+
+  const totalSets: 1 | 3 = rules.setsToWin === 2 ? 3 : 1;
+  const ruleLabel = rules.decidingMatchTieBreak
+    ? "Best of 3 Sets · Set 3 Super TB 10"
+    : rules.tieBreakAt !== null
+      ? `First to ${rules.targetGames} Games · TB 7 at ${rules.tieBreakAt}-${rules.tieBreakAt}`
+      : `First to ${rules.targetGames} Games · No Tie-Break`;
+  return {
+    ...rules,
+    division: category ?? null,
+    stage: canonicalStage,
+    stageLabel: matchStageLabel(canonicalStage),
+    totalSets,
+    gamesToWinSet: rules.targetGames as 4 | 5 | 6 | 8,
+    hasTieBreak: rules.tieBreakAt !== null,
+    tieBreakTriggerAt: rules.tieBreakAt,
+    tieBreakTargetPoints: 7,
+    hasSuperTieBreakSet3: rules.decidingMatchTieBreak,
+    superTieBreakTargetPoints: 10,
+    ruleLabel,
+  };
+}
+
+export function getCategoryScoringRules(category: string | null | undefined, stage: MatchStage): CategoryScoringRules {
+  const { scoringMode, setsToWin, targetGames, tieBreakAt, tieBreakPoints, decidingMatchTieBreak } = getMatchRuleConfig(category, stage);
+  return { scoringMode, setsToWin, targetGames, tieBreakAt, tieBreakPoints, decidingMatchTieBreak };
 }
 
 export function groupNames(count: number) {

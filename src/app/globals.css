@@ -222,6 +222,13 @@
 .pro-umpire-stage{padding:20px;border:1px solid #303c30;border-radius:12px;background:radial-gradient(ellipse at 50% 0%,#1b2519 0,#101412 68%);display:grid;gap:16px}
 .pro-stage-header{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:10px;color:#9aa59b}
 .pro-rule-chip{padding:4px 9px;border-radius:5px;background:#171d18;border:1px solid #2e382e;color:#d6e0d4;font-size:9px;letter-spacing:.7px}
+.pro-scoring-phase{padding:10px 14px;border:1px solid #a76b30;border-radius:7px;background:#382617;color:#ffd08a;font-size:12px;font-weight:900;letter-spacing:1.2px;text-align:center}
+.pro-scoring-phase.super{border-color:#d64c54;background:#3b171b;color:#ffafb2}
+.pro-score-notice-backdrop{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:18px;background:#050806c9;backdrop-filter:blur(4px)}
+.pro-score-notice{position:relative;width:min(440px,100%);padding:26px;border:1px solid #617e35;border-radius:14px;background:linear-gradient(145deg,#1b2718,#101512 72%);box-shadow:0 24px 90px #0009;color:#edf4e9}
+.pro-score-notice h2{margin:10px 0;font-size:24px}.pro-score-notice p{margin:8px 0;color:#b6c2b5;font-size:13px}.pro-score-notice p b{color:#c7f36b}
+.pro-score-notice-close{position:absolute;top:10px;right:12px;width:32px;height:32px;border:1px solid #354135;border-radius:6px;background:#111713;color:#dbe5d7;font-size:20px;cursor:pointer}
+.pro-score-notice-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px;flex-wrap:wrap}
 .pro-start-banner{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:8px;background:#1a2417;border:1px solid #496633}
 .pro-start-banner b{display:block;font-size:12px;color:var(--lime)}
 .pro-start-banner p{margin:4px 0 0;font-size:10px;color:#abb7aa}

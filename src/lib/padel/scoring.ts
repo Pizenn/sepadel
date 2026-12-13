@@ -6,6 +6,7 @@ export type SetScore = {
   a: number;
   b: number;
   tieBreak?: { a: number; b: number };
+  matchTieBreak?: boolean;
 };
 
 export type MatchScoreSnapshot = {
@@ -89,7 +90,7 @@ export function normalizeScoreState(value: unknown, rules?: Parameters<typeof cr
   if (!value || typeof value !== "object" || Array.isArray(value)) return defaults;
   const saved = value as Partial<MatchScoreState>;
   const hasPersistedRuleSet = typeof saved.targetGames === "number" && saved.tieBreakAt !== undefined;
-  return {
+  const normalized: MatchScoreState = {
     ...defaults,
     ...saved,
     sets: Array.isArray(saved.sets) ? saved.sets : defaults.sets,
@@ -103,13 +104,22 @@ export function normalizeScoreState(value: unknown, rules?: Parameters<typeof cr
       : null,
     history: Array.isArray(saved.history) ? saved.history : [],
     pointHistory: Array.isArray(saved.pointHistory) ? saved.pointHistory : [],
-    scoringMode: hasPersistedRuleSet ? (saved.scoringMode === "advantage" ? "advantage" : "golden_point") : rules?.scoringMode ?? defaults.scoringMode,
-    setsToWin: hasPersistedRuleSet ? (saved.setsToWin === 1 ? 1 : 2) : rules?.setsToWin ?? defaults.setsToWin,
-    targetGames: typeof saved.targetGames === "number" ? saved.targetGames : rules?.targetGames ?? defaults.targetGames,
-    tieBreakAt: saved.tieBreakAt !== undefined ? saved.tieBreakAt : rules && "tieBreakAt" in rules ? rules.tieBreakAt ?? null : defaults.tieBreakAt,
-    tieBreakPoints: saved.tieBreakPoints === 10 ? 10 : rules?.tieBreakPoints ?? defaults.tieBreakPoints,
-    decidingMatchTieBreak: typeof saved.decidingMatchTieBreak === "boolean" ? saved.decidingMatchTieBreak : rules?.decidingMatchTieBreak ?? defaults.decidingMatchTieBreak,
+    scoringMode: rules?.scoringMode ?? (hasPersistedRuleSet ? (saved.scoringMode === "advantage" ? "advantage" : "golden_point") : defaults.scoringMode),
+    setsToWin: rules?.setsToWin ?? (hasPersistedRuleSet ? (saved.setsToWin === 1 ? 1 : 2) : defaults.setsToWin),
+    targetGames: rules?.targetGames ?? (typeof saved.targetGames === "number" ? saved.targetGames : defaults.targetGames),
+    tieBreakAt: rules && "tieBreakAt" in rules ? rules.tieBreakAt ?? null : saved.tieBreakAt !== undefined ? saved.tieBreakAt : defaults.tieBreakAt,
+    tieBreakPoints: rules?.tieBreakPoints ?? (saved.tieBreakPoints === 10 ? 10 : defaults.tieBreakPoints),
+    decidingMatchTieBreak: rules?.decidingMatchTieBreak ?? (typeof saved.decidingMatchTieBreak === "boolean" ? saved.decidingMatchTieBreak : defaults.decidingMatchTieBreak),
   };
+  const setWinsA = normalized.sets.filter((set) => set.a > set.b).length;
+  const setWinsB = normalized.sets.filter((set) => set.b > set.a).length;
+  if (normalized.decidingMatchTieBreak && !normalized.winner && setWinsA === 1 && setWinsB === 1) {
+    normalized.currentSetGames = { a: 0, b: 0 };
+    normalized.currentGamePoints = { a: 0, b: 0 };
+    normalized.isTieBreak = true;
+    normalized.isMatchTieBreak = true;
+  }
+  return normalized;
 }
 
 function cloneSnapshot(state: MatchScoreSnapshot): MatchScoreSnapshot {
@@ -118,6 +128,7 @@ function cloneSnapshot(state: MatchScoreSnapshot): MatchScoreSnapshot {
       a: s.a,
       b: s.b,
       ...(s.tieBreak ? { tieBreak: { ...s.tieBreak } } : {}),
+      ...(s.matchTieBreak ? { matchTieBreak: true } : {}),
     })),
     currentSetGames: { ...state.currentSetGames },
     currentGamePoints: { ...state.currentGamePoints },
@@ -170,7 +181,7 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
     const targetTieBreakPoints = isMatchTieBreak ? 10 : tieBreakPoints;
     if (pts[sideKey] >= targetTieBreakPoints && pts[sideKey] - pts[otherKey] >= 2) {
       if (isMatchTieBreak) {
-        const matchTieBreakSet = { a: side === "A" ? 1 : 0, b: side === "B" ? 1 : 0, tieBreak: { a: pts.a, b: pts.b } };
+        const matchTieBreakSet = { a: pts.a, b: pts.b, tieBreak: { a: pts.a, b: pts.b }, matchTieBreak: true };
         const sets = [...state.sets, matchTieBreakSet];
         return { ...state, sets, currentSetGames: { a: 0, b: 0 }, currentGamePoints: { a: 0, b: 0 }, isTieBreak: false, isMatchTieBreak: false, serving, winner: side, winReason: "normal", history };
       }
@@ -244,13 +255,16 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
   if (setWon) {
     sets.push({ a: games.a, b: games.b });
     const winner = checkMatchWinner(sets, state.setsToWin);
+    const setWinsA = sets.filter((set) => set.a > set.b).length;
+    const setWinsB = sets.filter((set) => set.b > set.a).length;
+    const startsSuperTieBreak = !winner && state.decidingMatchTieBreak && setWinsA === 1 && setWinsB === 1;
     return {
       ...state,
       sets,
       currentSetGames: { a: 0, b: 0 },
       currentGamePoints: { a: 0, b: 0 },
-      isTieBreak: false,
-      isMatchTieBreak: false,
+      isTieBreak: startsSuperTieBreak,
+      isMatchTieBreak: startsSuperTieBreak,
       serving,
       winner,
       winReason: winner ? "normal" : null,
@@ -263,7 +277,7 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
     const decidedSets = checkMatchWinner(sets, state.setsToWin);
     if (state.decidingMatchTieBreak && !decidedSets && sets.filter((set) => set.a > set.b).length === 1 && sets.filter((set) => set.b > set.a).length === 1) {
       isTieBreak = true;
-      return { ...state, currentSetGames: games, currentGamePoints: { a: 0, b: 0 }, isTieBreak, isMatchTieBreak: true, serving, history };
+      return { ...state, currentSetGames: { a: 0, b: 0 }, currentGamePoints: { a: 0, b: 0 }, isTieBreak, isMatchTieBreak: true, serving, history };
     }
     isTieBreak = true;
   }
@@ -397,7 +411,7 @@ export function formatPointDisplay(state: MatchScoreState): { a: string; b: stri
 
 export function formatSetsSummary(state: MatchScoreState): string {
   const parts = state.sets.map((s) =>
-    s.tieBreak ? `${s.a}-${s.b}(${Math.min(s.tieBreak.a, s.tieBreak.b)})` : `${s.a}-${s.b}`,
+    s.matchTieBreak ? `${s.a}-${s.b} (Super TB)` : s.tieBreak ? `${s.a}-${s.b}(${Math.min(s.tieBreak.a, s.tieBreak.b)})` : `${s.a}-${s.b}`,
   );
   if (!state.winner && (state.currentSetGames.a > 0 || state.currentSetGames.b > 0 || state.sets.length === 0)) {
     parts.push(`${state.currentSetGames.a}-${state.currentSetGames.b}`);

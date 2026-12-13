@@ -4,7 +4,8 @@ import { DEMO_ROLE_COOKIE, hasSupabaseConfig, isDemoModeEnabled, isValidAppRole 
 import { getDemoStore, type MatchTiming } from "@/lib/demo/store";
 import { buildBracketNodeMatches, type BracketNodeMatch } from "@/lib/padel/bracket";
 import { readLiveDisplayMatchIds, readLiveDisplayView } from "@/lib/live-display/display-selection";
-import { createInitialScoreState, formatPointDisplay, formatSetsSummary, type MatchScoreState } from "@/lib/padel/scoring";
+import { createInitialScoreState, formatPointDisplay, formatSetsSummary, normalizeScoreState, type MatchScoreState } from "@/lib/padel/scoring";
+import { getCategoryScoringRules, getMatchRuleConfig, matchStageFromRound } from "@/lib/padel/categories";
 import { createClient } from "@/lib/supabase/server";
 
 export type LiveCourtCardData = {
@@ -26,6 +27,9 @@ export type LiveCourtCardData = {
   serving: "A" | "B" | null;
   winnerName: string | null;
   ruleLabel: string;
+  scoringRuleLabel: string;
+  isTieBreak: boolean;
+  isMatchTieBreak: boolean;
   timing: MatchTiming | null;
 };
 
@@ -104,7 +108,11 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
       return referee ? [[court.id, referee.full_name] as [string, string]] : [];
     }));
 
-    bracketMatches = buildBracketNodeMatches(matches, courtMap, refereeByCourt);
+    const normalizedMatches = matches.map((match) => ({
+      ...match,
+      score: normalizeScoreState(match.score, getCategoryScoringRules(match.category, matchStageFromRound(match.round_name))),
+    }));
+    bracketMatches = buildBracketNodeMatches(normalizedMatches, courtMap, refereeByCourt);
 
     courtCards = courts.map((court) => {
       const courtMatches = matches.filter((m) => m.court_id === court.id && m.status !== "cancelled");
@@ -136,11 +144,16 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
           serving: null,
           winnerName: null,
           ruleLabel: court.is_active ? "Court Ready" : "Court Inactive",
+          scoringRuleLabel: "",
+          isTieBreak: false,
+          isMatchTieBreak: false,
           timing: null,
         };
       }
 
-      const pts = formatPointDisplay(liveMatch.score);
+      const rules = getMatchRuleConfig(liveMatch.category, matchStageFromRound(liveMatch.round_name));
+      const score = normalizeScoreState(liveMatch.score, rules);
+      const pts = formatPointDisplay(score);
       return {
         courtId: court.id,
         courtNumber: court.court_number,
@@ -152,14 +165,17 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
         category: liveMatch.category ?? null,
         teamA: liveMatch.team_a_name,
         teamB: liveMatch.team_b_name,
-        sets: liveMatch.score.sets.map((s) => ({ a: s.a, b: s.b })),
-        setsToWin: liveMatch.score.setsToWin,
-        currentGames: liveMatch.score.winner ? null : liveMatch.score.currentSetGames,
+        sets: score.sets.map((s) => ({ a: s.a, b: s.b })),
+        setsToWin: score.setsToWin,
+        currentGames: score.winner ? null : score.currentSetGames,
         pointsA: pts.a,
         pointsB: pts.b,
-        serving: liveMatch.score.winner ? null : liveMatch.score.serving,
+        serving: score.winner ? null : score.serving,
         winnerName: liveMatch.winner_team ?? null,
         ruleLabel: pts.label,
+        scoringRuleLabel: rules.ruleLabel,
+        isTieBreak: score.isTieBreak,
+        isMatchTieBreak: Boolean(score.isMatchTieBreak),
         timing: liveMatch.timing,
       };
     });
@@ -263,7 +279,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
           scheduled_at: match.scheduled_at,
           referee_label: (match.referee_name_at_start && match.status !== "scheduled" ? match.referee_name_at_start : null)
             ?? (match.assigned_referee_id ? refereesById.get(match.assigned_referee_id) ?? null : null),
-          score: match.score_state ?? createInitialScoreState(),
+          score: normalizeScoreState(match.score_state, getCategoryScoringRules(match.bracket_category ?? teamA?.category ?? teamB?.category, matchStageFromRound(match.round_name))),
         };
       });
       const courtLabels = new Map(courtRows.map((court) => [court.id, court.court_name ?? `Court ${court.court_number}`]));
@@ -285,7 +301,11 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
             ?? courtMatches.find((item) => item.status === "scheduled" && (!relatedTeam(item.team_a) || !relatedTeam(item.team_b)));
           const teamA = match ? relatedTeam(match.team_a) : null;
           const teamB = match ? relatedTeam(match.team_b) : null;
-          const score = match?.score_state ?? createInitialScoreState();
+          const category = match?.bracket_category ?? teamA?.category ?? teamB?.category ?? null;
+          const rules = match ? getMatchRuleConfig(category, matchStageFromRound(match.round_name)) : null;
+          const score = match && rules
+            ? normalizeScoreState(match.score_state, rules)
+            : createInitialScoreState();
           const point = formatPointDisplay(score);
           const isFinished = match?.status === "completed";
           const legacyCompletedElapsed = isFinished && match?.started_at && match.finished_at
@@ -314,6 +334,9 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
             serving: isFinished ? null : score.serving,
             winnerName,
             ruleLabel: match ? match.status.toUpperCase() : court.is_active ? "Court Ready" : "Inactive",
+            scoringRuleLabel: rules?.ruleLabel ?? "",
+            isTieBreak: score.isTieBreak,
+            isMatchTieBreak: Boolean(score.isMatchTieBreak),
             timing: match ? {
               startedAtMs: match.status === "live" && match.started_at ? new Date(match.started_at).getTime() : null,
               accumulatedMs: storedElapsed > 0 ? storedElapsed : legacyCompletedElapsed,

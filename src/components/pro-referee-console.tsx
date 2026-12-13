@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { updateMatchScoreAction } from "@/app/actions/matches";
 import { MatchDurationBadge } from "@/components/match-duration-badge";
 import { determinePointsLeader, formatPointDisplay } from "@/lib/padel/scoring";
+import { getMatchRuleConfig, matchStageFromRound } from "@/lib/padel/categories";
 import { createClient } from "@/lib/supabase/client";
 import type { ScoringMatchItem } from "@/components/match-scoring-console";
 
@@ -66,11 +67,36 @@ export function ProRefereeConsole({
       ?? "",
   );
   const [manualSelection, setManualSelection] = useState(false);
+  const [scoreNotice, setScoreNotice] = useState<{ matchId: string; setNumber: number; scoreText: string; winner: string | null; matchFinished: boolean } | null>(null);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
   const matchesRef = useRef(matches);
+  const previousScores = useRef(new Map(matches.map((match) => [match.id, {
+    sets: match.score?.sets.length ?? 0,
+    winner: match.score?.winner ?? null,
+  }])));
 
   useEffect(() => { matchesRef.current = matches; }, [matches]);
+
+  useEffect(() => {
+    for (const match of matches) {
+      const previous = previousScores.current.get(match.id);
+      const currentSets = match.score?.sets.length ?? 0;
+      const currentWinner = match.score?.winner ?? null;
+      if (previous && (currentSets > previous.sets || (!previous.winner && currentWinner))) {
+        const latestSet = match.score?.sets.at(-1);
+        const finished = Boolean(!previous.winner && currentWinner);
+        setScoreNotice({
+          matchId: match.id,
+          setNumber: currentSets,
+          scoreText: latestSet ? `${latestSet.a}–${latestSet.b}${latestSet.matchTieBreak ? " · Super TB" : latestSet.tieBreak ? " · Tie-Break" : ""}` : "",
+          winner: currentWinner === "A" ? match.team_a_name : currentWinner === "B" ? match.team_b_name : null,
+          matchFinished: finished,
+        });
+      }
+      previousScores.current.set(match.id, { sets: currentSets, winner: currentWinner });
+    }
+  }, [matches]);
 
   useEffect(() => {
     if (!tournaments.length) return;
@@ -206,6 +232,7 @@ export function ProRefereeConsole({
   const score = activeMatch.score;
   const pts = score ? formatPointDisplay(score) : null;
   const timing = activeMatch.timing ?? null;
+  const ruleConfig = getMatchRuleConfig(activeMatch.category, matchStageFromRound(activeMatch.round_name));
 
   return (
     <div className="pro-umpire-wrap">
@@ -269,10 +296,13 @@ export function ProRefereeConsole({
           <div className="pro-stage-header">
             <span>WASIT BERTUGAS (PENUGASAN OPERATOR): <b>{refereeName}</b></span>
             <span className="pro-rule-chip">
-              {score.scoringMode === "golden_point" ? "GOLDEN POINT" : "ADVANTAGE (DEUCE)"} · BEST OF{" "}
-              {score.setsToWin === 2 ? "3" : "1"} · <b>{pts.label.toUpperCase()}</b>
+              {ruleConfig.stageLabel} · {ruleConfig.ruleLabel} · {score.scoringMode === "golden_point" ? "GOLDEN POINT" : "ADVANTAGE (DEUCE)"}
             </span>
           </div>
+
+          {score.isTieBreak && <div role="status" className={`pro-scoring-phase ${score.isMatchTieBreak ? "super" : "tie"}`}>
+            {score.isMatchTieBreak ? "SUPER TIE-BREAK · FIRST TO 10 (SELISIH 2)" : "TIE-BREAK · FIRST TO 7 (SELISIH 2)"}
+          </div>}
 
           {activeMatch.status === "scheduled" && !score.winner && (
             <div className="pro-start-banner">
@@ -359,7 +389,7 @@ export function ProRefereeConsole({
 
               <div className="pro-score-readout">
                 <div className="pro-sets-column">
-                  {score.sets.map((s, idx) => (
+                  {score.setsToWin !== 1 && score.sets.map((s, idx) => (
                     <div key={`b-set-${idx}`} className="pro-set-chip">
                       <small>SET {idx + 1}</small>
                       <b>{s.b}</b>
@@ -509,6 +539,21 @@ export function ProRefereeConsole({
             )}
           </div>
         </section>
+      )}
+      {scoreNotice?.matchId === activeMatch.id && (
+        <div role="dialog" aria-modal="true" aria-labelledby="score-notice-title" className="pro-score-notice-backdrop">
+          <section className="pro-score-notice">
+            <button type="button" className="pro-score-notice-close" aria-label="Tutup" onClick={() => setScoreNotice(null)}>×</button>
+            <span className="section-overline">{scoreNotice.matchFinished ? "MATCH FINISHED" : `SET ${scoreNotice.setNumber} SELESAI`}</span>
+            <h2 id="score-notice-title">{scoreNotice.matchFinished ? "Pertandingan selesai" : "Set selesai"}</h2>
+            {scoreNotice.scoreText && <p>Skor set: <b>{scoreNotice.scoreText}</b></p>}
+            {scoreNotice.winner && <p>Pemenang: <b>{scoreNotice.winner}</b></p>}
+            <div className="pro-score-notice-actions">
+              <button type="button" className="secondary-button" disabled={pending || !score?.history.length} onClick={() => { setScoreNotice(null); sendOp("undo"); }}>↶ Undo Point</button>
+              <button type="button" className="primary-button" onClick={() => setScoreNotice(null)}>Lanjut</button>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );
