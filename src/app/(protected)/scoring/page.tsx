@@ -4,8 +4,8 @@ import { getDemoStore } from "@/lib/demo/store";
 import { PageHeading } from "@/components/app-shell";
 import { MatchScoringConsole, type ScoringMatchItem } from "@/components/match-scoring-console";
 import { ProRefereeConsole } from "@/components/pro-referee-console";
-import { normalizeScoreState, type MatchScoreState } from "@/lib/padel/scoring";
-import { getCategoryScoringRules, matchStageFromRound } from "@/lib/padel/categories";
+import type { MatchScoreState } from "@/lib/padel/scoring";
+import { normalizeMatchScoreState } from "@/lib/padel/categories";
 import { readLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
 
 export const instant = false;
@@ -77,7 +77,6 @@ export default async function ScoringPage() {
         return (order[a.status] ?? 3) - (order[b.status] ?? 3);
       })
       .map((m) => {
-        const rules = getCategoryScoringRules(m.category ?? null, matchStageFromRound(m.round_name));
         return ({
         id: m.id,
         tournament_id: m.tournament_id,
@@ -103,7 +102,7 @@ export default async function ScoringPage() {
         team_a_name: m.team_a_name,
         team_b_name: m.team_b_name,
         winner_team: m.winner_team,
-        score: normalizeScoreState(m.score, rules),
+        score: normalizeMatchScoreState(m.score, m.category ?? null, m.round_name),
         timing: m.timing,
         finished_at: m.timing.endedAtMs ? new Date(m.timing.endedAtMs).toISOString() : null,
       });
@@ -192,7 +191,6 @@ export default async function ScoringPage() {
         const teamA = getJoinedTeam(m.team_a);
         const teamB = getJoinedTeam(m.team_b);
         const category = teamA?.category ?? teamB?.category ?? null;
-        const rules = getCategoryScoringRules(category, matchStageFromRound(m.round_name));
         return {
         id: String(m.id),
         tournament_id: String(m.tournament_id),
@@ -221,7 +219,7 @@ export default async function ScoringPage() {
           : m.score_state?.winner === "A" ? teamA?.team_name ?? null
             : m.score_state?.winner === "B" ? teamB?.team_name ?? null
               : null,
-        score: normalizeScoreState(m.score_state, { ...rules, scoringMode: m.scoring_mode === "advantage" ? "advantage" : rules.scoringMode }),
+        score: normalizeMatchScoreState(m.score_state, category, m.round_name),
         finished_at: m.finished_at ? String(m.finished_at) : null,
         timing: m.status === "completed" || m.started_at || m.timer_accumulated_ms ? {
           startedAtMs: m.status === "live" && m.started_at ? Date.parse(m.started_at) : null,

@@ -5,11 +5,12 @@ import { EmptyState } from "@/components/app-shell";
 import { getTournamentAccess } from "@/lib/auth/tournaments";
 import { getDemoStore } from "@/lib/demo/store";
 import { calculateStandings, createInitialScoreState, normalizeScoreState, type MatchScoreState } from "@/lib/padel/scoring";
-import { getCategoryScoringRules, matchStageFromRound } from "@/lib/padel/categories";
+import { normalizeMatchScoreState, TOURNAMENT_CATEGORIES } from "@/lib/padel/categories";
 import { buildBracketNodeMatches } from "@/lib/padel/bracket";
 import { readLiveDisplayMatchIds } from "@/lib/live-display/display-selection";
 import { TournamentStandingsBracketPanel, type MatchHistoryEntry } from "@/components/tournament-standings-bracket-panel";
 import { BracketGeneratorForm } from "@/components/bracket-generator-form";
+import { TournamentScoringRulesForm, type SavedTournamentScoringRule } from "@/components/tournament-scoring-rules-form";
 import {
   deleteCourtAction,
   deleteTeamAction,
@@ -230,7 +231,7 @@ let courtsWithBusyReferee = new Set<string>();
         team_a_name: m.team_a_name,
         team_b_name: m.team_b_name,
         winner_team: m.winner_team,
-        score: normalizeScoreState(m.score, getCategoryScoringRules(teamA?.category ?? m.category ?? null, matchStageFromRound(m.round_name))),
+        score: normalizeMatchScoreState(m.score, teamA?.category ?? m.category ?? null, m.round_name),
         timing: m.timing,
         };
       });
@@ -255,6 +256,14 @@ let courtsWithBusyReferee = new Set<string>();
               isDemo
             />
           </section>
+          <TournamentScoringRulesForm
+            tournamentId={id}
+            categories={TOURNAMENT_CATEGORIES.map(({ id: categoryId, label }) => ({ id: categoryId, label }))}
+            savedRules={Object.entries(store.scoringRules[id] ?? {}).map(([key, config]) => {
+              const [category, stage] = key.split("::");
+              return { category, stage: stage as SavedTournamentScoringRule["stage"], config };
+            })}
+          />
           <OopScheduleGeneratorForm tournamentId={id} />
           <MatchScoringConsole
             matches={scoringMatches}
@@ -278,7 +287,7 @@ let courtsWithBusyReferee = new Set<string>();
         return referee ? [[court.id, referee.full_name] as [string, string]] : [];
       }));
       const bracketMatches = buildBracketNodeMatches(tournamentMatches.map((match) => ({ ...match,
-        score: normalizeScoreState(match.score, getCategoryScoringRules(match.category ?? null, matchStageFromRound(match.round_name))),
+        score: normalizeMatchScoreState(match.score, match.category ?? null, match.round_name),
         assigned_referee_id: match.assigned_referee_id ?? null,
         court_order: match.court_order ?? null,
       })), courtMap, refereeByCourt);
@@ -296,7 +305,7 @@ let courtsWithBusyReferee = new Set<string>();
             team_a_name: match.team_a_name,
             team_b_name: match.team_b_name,
             winner_team: match.winner_team,
-            score: normalizeScoreState(match.score, getCategoryScoringRules(match.category ?? null, "group")),
+            score: normalizeMatchScoreState(match.score, match.category ?? null, "group"),
           }))),
           matches: groupMatches.map((match) => ({
             id: match.id,
@@ -304,7 +313,7 @@ let courtsWithBusyReferee = new Set<string>();
             status: match.status,
             teamA: match.team_a_name,
             teamB: match.team_b_name,
-            score: normalizeScoreState(match.score, getCategoryScoringRules(match.category ?? null, "group")),
+            score: normalizeMatchScoreState(match.score, match.category ?? null, "group"),
           })),
         };
       });
@@ -361,7 +370,7 @@ let courtsWithBusyReferee = new Set<string>();
     });
     errorText = result.error?.message ?? null;
   } else if (sectionKey === "matches") {
-      const [matchesRes, courtsRes, membershipRes, brandingRes, scheduleTeamsRes] = await Promise.all([
+      const [matchesRes, courtsRes, membershipRes, brandingRes, scheduleTeamsRes, scoringRulesRes] = await Promise.all([
       supabase
         .from("matches")
         .select("id, round_name, match_number, status, court_id, assigned_referee_id, court_order, winner_team, scheduled_at, score_state, scoring_mode, sets_to_win, category, stage, group_name, bracket_round_index, bracket_category, placeholder_a, placeholder_b, referee_id_at_start, referee_name_at_start, team_a:teams!matches_team_a_fkey(id, team_name, category, player_a_id, player_b_id), team_b:teams!matches_team_b_fkey(id, team_name, category, player_a_id, player_b_id)")
@@ -378,8 +387,12 @@ let courtsWithBusyReferee = new Set<string>();
       supabase.from("tournament_users").select("user_id").eq("tournament_id", id).eq("role", "referee"),
       supabase.from("event_branding").select("config").eq("tournament_id", id).maybeSingle(),
       supabase.from("teams").select("id, team_name, category, group_name, player_a_id, player_b_id, player_a:players!teams_player_a_id_fkey(full_name), player_b:players!teams_player_b_id_fkey(full_name)").eq("tournament_id", id).order("team_name", { ascending: true }),
+      supabase.from("tournament_scoring_rules").select("category, stage, config").eq("tournament_id", id),
     ]);
+    // Scoring rules are an optional migration for existing deployments. A missing
+    // rules table must never make already-saved matches disappear from this page.
     errorText = matchesRes.error?.message ?? courtsRes.error?.message ?? scheduleTeamsRes.error?.message ?? null;
+    const savedScoringRules = (scoringRulesRes.data ?? []) as SavedTournamentScoringRule[];
     const courtRows = (courtsRes.data ?? []) as { id: string; court_number: number; court_name: string | null; assigned_referee: string | null; is_active: boolean }[];
     const courtMap = new Map(courtRows.map((c) => [c.id, c.court_name ?? `Court ${c.court_number}`]));
     const matchRows = matchesRes.data ?? [];
@@ -447,10 +460,7 @@ let courtsWithBusyReferee = new Set<string>();
         team_a_name: teamA?.team_name ?? m.placeholder_a ?? "Menunggu pemenang",
         team_b_name: teamB?.team_name ?? m.placeholder_b ?? "Menunggu pemenang",
         winner_team: m.winner_team ? String(m.winner_team) : null,
-        score: normalizeScoreState(m.score_state, {
-          ...getCategoryScoringRules(m.bracket_category ?? m.category ?? teamA?.category ?? teamB?.category, matchStageFromRound(m.round_name)),
-          scoringMode: m.scoring_mode === "advantage" ? "advantage" : getCategoryScoringRules(m.bracket_category ?? m.category ?? teamA?.category ?? teamB?.category, matchStageFromRound(m.round_name)).scoringMode,
-        }),
+        score: normalizeMatchScoreState(m.score_state, m.bracket_category ?? m.category ?? teamA?.category ?? teamB?.category, m.round_name),
       };
     });
 
@@ -471,6 +481,11 @@ let courtsWithBusyReferee = new Set<string>();
               isDemo={false}
             />
           </section>
+          <TournamentScoringRulesForm
+            tournamentId={id}
+            categories={TOURNAMENT_CATEGORIES.map(({ id: categoryId, label }) => ({ id: categoryId, label }))}
+            savedRules={savedScoringRules}
+          />
         <OopScheduleGeneratorForm tournamentId={id} />
         {errorText ? (
           <div className="notice" role="alert"><span>!</span><p>Data match tidak dapat dimuat ({errorText}).</p></div>
@@ -616,10 +631,7 @@ let courtsWithBusyReferee = new Set<string>();
         team_a_name: teamA?.team_name ?? match.placeholder_a ?? "BYE",
         team_b_name: teamB?.team_name ?? match.placeholder_b ?? "BYE",
         winner_team: match.winner_team,
-        score: normalizeScoreState(match.score_state, getCategoryScoringRules(
-          match.bracket_category ?? match.category ?? teamA?.category ?? teamB?.category,
-          matchStageFromRound(match.round_name),
-        )),
+        score: normalizeMatchScoreState(match.score_state, match.bracket_category ?? match.category ?? teamA?.category ?? teamB?.category, match.round_name),
         bracket_round_index: match.bracket_round_index,
         bracket_slot_index: match.bracket_slot_index,
         next_match_id: match.next_match_id,
@@ -646,7 +658,7 @@ let courtsWithBusyReferee = new Set<string>();
             team_a_name: teamA?.team_name ?? null,
             team_b_name: teamB?.team_name ?? null,
             winner_team: match.winner_team,
-            score: match.score_state ? normalizeScoreState(match.score_state, getCategoryScoringRules(match.category ?? match.bracket_category ?? teamA?.category ?? teamB?.category, "group")) : null,
+            score: match.score_state ? normalizeMatchScoreState(match.score_state, match.category ?? match.bracket_category ?? teamA?.category ?? teamB?.category, "group") : null,
           };
         }));
         return {
@@ -662,7 +674,7 @@ let courtsWithBusyReferee = new Set<string>();
               status: match.status,
               teamA: teamA?.team_name ?? "Tim A belum ditentukan",
               teamB: teamB?.team_name ?? "Tim B belum ditentukan",
-              score: match.score_state ? normalizeScoreState(match.score_state, getCategoryScoringRules(match.category ?? match.bracket_category ?? teamA?.category ?? teamB?.category, "group")) : null,
+              score: match.score_state ? normalizeMatchScoreState(match.score_state, match.category ?? match.bracket_category ?? teamA?.category ?? teamB?.category, "group") : null,
             };
           }),
         };
@@ -681,7 +693,7 @@ let courtsWithBusyReferee = new Set<string>();
           history={completedMatches.map((match): MatchHistoryEntry => {
             const teamA = oneTeam(match.team_a_row);
             const teamB = oneTeam(match.team_b_row);
-            const score = match.score_state ? normalizeScoreState(match.score_state, getCategoryScoringRules(match.category ?? match.bracket_category ?? teamA?.category ?? teamB?.category, matchStageFromRound(match.round_name))) : createInitialScoreState();
+            const score = match.score_state ? normalizeMatchScoreState(match.score_state, match.category ?? match.bracket_category ?? teamA?.category ?? teamB?.category, match.round_name) : createInitialScoreState();
             const scoreText = score.sets.length ? score.sets.map((set) => `${set.a}-${set.b}`).join(", ") : `${score.currentSetGames.a}-${score.currentSetGames.b}`;
             return {
               id: match.id, number: match.match_number,

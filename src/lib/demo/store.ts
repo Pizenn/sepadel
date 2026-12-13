@@ -1,6 +1,7 @@
 import "server-only";
 import { DEMO_REFEREE_IDS, DEMO_USER_IDS } from "@/lib/demo/config";
 import { createInitialScoreState, type MatchScoreState } from "@/lib/padel/scoring";
+import type { ScoringRuleSettings } from "@/lib/padel/categories";
 
 export type DemoTournament = {
   id: string;
@@ -112,6 +113,7 @@ export type DemoStore = {
   teams: DemoTeam[];
   courts: DemoCourt[];
   matches: DemoMatch[];
+  scoringRules: Record<string, Record<string, ScoringRuleSettings>>;
   brandingConfigs: Record<string, string>;
   auditLogs: DemoAuditLog[];
 };
@@ -522,6 +524,7 @@ function createSeedStore(): DemoStore {
         next_match_side: null,
       },
     ],
+    scoringRules: {},
     brandingConfigs: {},
     auditLogs: [
       {

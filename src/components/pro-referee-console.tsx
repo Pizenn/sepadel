@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { updateMatchScoreAction } from "@/app/actions/matches";
 import { MatchDurationBadge } from "@/components/match-duration-badge";
 import { determinePointsLeader, formatPointDisplay } from "@/lib/padel/scoring";
-import { getMatchRuleConfig, matchStageFromRound } from "@/lib/padel/categories";
+import { getMatchRuleConfigForScore } from "@/lib/padel/categories";
 import { createClient } from "@/lib/supabase/client";
 import type { ScoringMatchItem } from "@/components/match-scoring-console";
 
@@ -232,7 +232,7 @@ export function ProRefereeConsole({
   const score = activeMatch.score;
   const pts = score ? formatPointDisplay(score) : null;
   const timing = activeMatch.timing ?? null;
-  const ruleConfig = getMatchRuleConfig(activeMatch.category, matchStageFromRound(activeMatch.round_name));
+  const ruleConfig = getMatchRuleConfigForScore(score, activeMatch.category, activeMatch.stage ?? activeMatch.round_name);
 
   return (
     <div className="pro-umpire-wrap">
@@ -296,7 +296,7 @@ export function ProRefereeConsole({
           <div className="pro-stage-header">
             <span>WASIT BERTUGAS (PENUGASAN OPERATOR): <b>{refereeName}</b></span>
             <span className="pro-rule-chip">
-              {ruleConfig.stageLabel} · {ruleConfig.ruleLabel} · {score.scoringMode === "golden_point" ? "GOLDEN POINT" : "ADVANTAGE (DEUCE)"}
+              {ruleConfig.stageLabel} · {ruleConfig.ruleLabel}
             </span>
           </div>
 

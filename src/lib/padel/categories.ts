@@ -1,4 +1,4 @@
-import type { ScoringMode } from "@/lib/padel/scoring";
+import { normalizeScoreState, type MatchScoreState, type ScoringMode } from "@/lib/padel/scoring";
 
 export const TOURNAMENT_CATEGORIES = [
   { id: "lower_bronze_mens", label: "Lower Bronze Men's", teams: 32, groups: 8, teamsPerGroup: 4, qualifiersPerGroup: 2 },
@@ -19,21 +19,35 @@ export type CategoryScoringRules = {
   setsToWin: 1 | 2;
   targetGames: number;
   tieBreakAt: number | null;
-  tieBreakPoints: 7 | 10;
+  tieBreakPoints: number;
   decidingMatchTieBreak: boolean;
+  decidingMatchTieBreakPoints: number;
+  gamePointTarget: number;
+  gamePointWinByTwo: boolean;
 };
+
+export type ScoringRuleSettings = CategoryScoringRules;
+
+export function isScoringRulesTableUnavailable(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { code?: unknown; message?: unknown };
+  const code = String(record.code ?? "");
+  const message = String(record.message ?? "").toLowerCase();
+  return code === "PGRST205" || code === "42P01"
+    || (message.includes("tournament_scoring_rules") && (message.includes("could not find") || message.includes("does not exist") || message.includes("schema cache")));
+}
 
 export type MatchRuleConfig = CategoryScoringRules & {
   division: string | null;
   stage: MatchStage;
   stageLabel: string;
   totalSets: 1 | 3;
-  gamesToWinSet: 4 | 5 | 6 | 8;
+  gamesToWinSet: number;
   hasTieBreak: boolean;
   tieBreakTriggerAt: number | null;
-  tieBreakTargetPoints: 7;
+  tieBreakTargetPoints: number;
   hasSuperTieBreakSet3: boolean;
-  superTieBreakTargetPoints: 10;
+  superTieBreakTargetPoints: number;
   ruleLabel: string;
 };
 
@@ -74,6 +88,9 @@ export function getMatchRuleConfig(category: string | null | undefined, stage: M
     tieBreakAt: null,
     tieBreakPoints: 7,
     decidingMatchTieBreak: false,
+    decidingMatchTieBreakPoints: 10,
+    gamePointTarget: 4,
+    gamePointWinByTwo: true,
   };
 
   if (lowerBronze) {
@@ -82,7 +99,9 @@ export function getMatchRuleConfig(category: string | null | undefined, stage: M
       : canonicalStage === "round_of_16" || canonicalStage === "quarterfinal"
         ? 5
         : 6;
-    rules.tieBreakAt = canonicalStage === "final" || canonicalStage === "semifinal" ? 6 : null;
+    rules.tieBreakAt = canonicalStage === "round_of_16" || canonicalStage === "quarterfinal"
+      ? 4
+      : canonicalStage === "final" || canonicalStage === "semifinal" ? 6 : null;
   } else if (mixtaMens || mixtaWomens) {
     if (canonicalStage === "final" && mixtaMens) {
       rules.setsToWin = 2;
@@ -99,7 +118,7 @@ export function getMatchRuleConfig(category: string | null | undefined, stage: M
 
   const totalSets: 1 | 3 = rules.setsToWin === 2 ? 3 : 1;
   const ruleLabel = rules.decidingMatchTieBreak
-    ? "Best of 3 Sets · Set 3 Super TB 10"
+    ? `Best of 3 Sets · Set 3 Super TB ${rules.decidingMatchTieBreakPoints}`
     : rules.tieBreakAt !== null
       ? `First to ${rules.targetGames} Games · TB 7 at ${rules.tieBreakAt}-${rules.tieBreakAt}`
       : `First to ${rules.targetGames} Games · No Tie-Break`;
@@ -109,19 +128,68 @@ export function getMatchRuleConfig(category: string | null | undefined, stage: M
     stage: canonicalStage,
     stageLabel: matchStageLabel(canonicalStage),
     totalSets,
-    gamesToWinSet: rules.targetGames as 4 | 5 | 6 | 8,
+    gamesToWinSet: rules.targetGames,
     hasTieBreak: rules.tieBreakAt !== null,
     tieBreakTriggerAt: rules.tieBreakAt,
     tieBreakTargetPoints: 7,
     hasSuperTieBreakSet3: rules.decidingMatchTieBreak,
-    superTieBreakTargetPoints: 10,
+    superTieBreakTargetPoints: rules.decidingMatchTieBreakPoints,
     ruleLabel,
   };
 }
 
+export function applyScoringRuleOverrides(
+  category: string | null | undefined,
+  stage: MatchStage | string,
+  value: unknown,
+): MatchRuleConfig {
+  const base = getMatchRuleConfig(category, stage);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return base;
+  const input = value as Record<string, unknown>;
+  const numberInRange = (candidate: unknown, fallback: number, min: number, max: number) =>
+    typeof candidate === "number" && Number.isInteger(candidate) && candidate >= min && candidate <= max ? candidate : fallback;
+  const scoringMode: ScoringMode = input.scoringMode === "advantage" || input.scoringMode === "golden_point" || input.scoringMode === "first_to_points" ? input.scoringMode : base.scoringMode;
+  const setsToWin: 1 | 2 = input.setsToWin === 1 || input.setsToWin === 2 ? input.setsToWin : base.setsToWin;
+  const targetGames = numberInRange(input.targetGames, base.targetGames, 1, 20);
+  const tieBreakAt = input.tieBreakAt === null ? null : numberInRange(input.tieBreakAt, base.tieBreakAt ?? targetGames, 1, 20);
+  const tieBreakPoints = numberInRange(input.tieBreakPoints, base.tieBreakPoints, 1, 50);
+  const decidingMatchTieBreak = typeof input.decidingMatchTieBreak === "boolean" ? input.decidingMatchTieBreak : base.decidingMatchTieBreak;
+  const decidingMatchTieBreakPoints = numberInRange(input.decidingMatchTieBreakPoints, base.decidingMatchTieBreakPoints, 1, 100);
+  const gamePointTarget = numberInRange(input.gamePointTarget, base.gamePointTarget, 1, 50);
+  const gamePointWinByTwo = typeof input.gamePointWinByTwo === "boolean" ? input.gamePointWinByTwo : base.gamePointWinByTwo;
+  const rules: CategoryScoringRules = { scoringMode, setsToWin, targetGames, tieBreakAt, tieBreakPoints, decidingMatchTieBreak, decidingMatchTieBreakPoints, gamePointTarget, gamePointWinByTwo };
+  const ruleLabel = decidingMatchTieBreak
+    ? `Best of 3 Sets · Set 3 Super TB ${decidingMatchTieBreakPoints}`
+    : `${setsToWin === 2 ? "Best of 3 Sets" : "1 Set"} · First to ${targetGames} Games · ${tieBreakAt === null ? "No Tie-Break" : `TB ${tieBreakPoints} at ${tieBreakAt}-${tieBreakAt}`} · ${scoringMode === "first_to_points" ? `First to ${gamePointTarget} points${gamePointWinByTwo ? ", win by 2" : ""}` : scoringMode === "golden_point" ? "Golden Point" : "Advantage"}`;
+  return {
+    ...base,
+    ...rules,
+    totalSets: setsToWin === 2 ? 3 : 1,
+    gamesToWinSet: targetGames,
+    hasTieBreak: tieBreakAt !== null,
+    tieBreakTriggerAt: tieBreakAt,
+    tieBreakTargetPoints: tieBreakPoints,
+    hasSuperTieBreakSet3: decidingMatchTieBreak,
+    superTieBreakTargetPoints: decidingMatchTieBreakPoints,
+    ruleLabel,
+  };
+}
+
+export function getMatchRuleConfigForScore(value: unknown, category: string | null | undefined, round: string | null | undefined) {
+  if (value && typeof value === "object" && !Array.isArray(value)
+    && (value as Record<string, unknown>).ruleConfigSource === "tournament") {
+    return applyScoringRuleOverrides(category, matchStageFromRound(round), value);
+  }
+  return getMatchRuleConfig(category, matchStageFromRound(round));
+}
+
+export function normalizeMatchScoreState(value: unknown, category: string | null | undefined, round: string | null | undefined): MatchScoreState {
+  return normalizeScoreState(value, getMatchRuleConfigForScore(value, category, round));
+}
+
 export function getCategoryScoringRules(category: string | null | undefined, stage: MatchStage): CategoryScoringRules {
-  const { scoringMode, setsToWin, targetGames, tieBreakAt, tieBreakPoints, decidingMatchTieBreak } = getMatchRuleConfig(category, stage);
-  return { scoringMode, setsToWin, targetGames, tieBreakAt, tieBreakPoints, decidingMatchTieBreak };
+  const { scoringMode, setsToWin, targetGames, tieBreakAt, tieBreakPoints, decidingMatchTieBreak, decidingMatchTieBreakPoints, gamePointTarget, gamePointWinByTwo } = getMatchRuleConfig(category, stage);
+  return { scoringMode, setsToWin, targetGames, tieBreakAt, tieBreakPoints, decidingMatchTieBreak, decidingMatchTieBreakPoints, gamePointTarget, gamePointWinByTwo };
 }
 
 export function groupNames(count: number) {

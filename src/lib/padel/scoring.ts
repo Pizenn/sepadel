@@ -1,4 +1,4 @@
-export type ScoringMode = "advantage" | "golden_point";
+export type ScoringMode = "advantage" | "golden_point" | "first_to_points";
 export type TeamSide = "A" | "B";
 export type WinReason = "normal" | "walkover" | "retirement";
 
@@ -40,8 +40,12 @@ export type MatchScoreState = MatchScoreSnapshot & {
   setsToWin: 1 | 2;
   targetGames: number;
   tieBreakAt: number | null;
-  tieBreakPoints: 7 | 10;
+  tieBreakPoints: number;
   decidingMatchTieBreak: boolean;
+  decidingMatchTieBreakPoints: number;
+  gamePointTarget: number;
+  gamePointWinByTwo: boolean;
+  ruleConfigSource?: "tournament";
   history: MatchScoreSnapshot[];
   pointHistory: PointHistoryEntry[];
 };
@@ -59,8 +63,12 @@ export function createInitialScoreState(options?: {
   isMatchTieBreak?: boolean;
   targetGames?: number;
   tieBreakAt?: number | null;
-  tieBreakPoints?: 7 | 10;
+  tieBreakPoints?: number;
   decidingMatchTieBreak?: boolean;
+  decidingMatchTieBreakPoints?: number;
+  gamePointTarget?: number;
+  gamePointWinByTwo?: boolean;
+  ruleConfigSource?: "tournament";
   winner?: TeamSide | null;
   winReason?: WinReason | null;
 }): MatchScoreState {
@@ -78,6 +86,10 @@ export function createInitialScoreState(options?: {
     tieBreakAt: options?.tieBreakAt === undefined ? 6 : options.tieBreakAt,
     tieBreakPoints: options?.tieBreakPoints ?? 7,
     decidingMatchTieBreak: options?.decidingMatchTieBreak ?? false,
+    decidingMatchTieBreakPoints: options?.decidingMatchTieBreakPoints ?? 10,
+    gamePointTarget: options?.gamePointTarget ?? 4,
+    gamePointWinByTwo: options?.gamePointWinByTwo ?? true,
+    ruleConfigSource: options?.ruleConfigSource,
     winner: options?.winner ?? null,
     winReason: options?.winReason ?? null,
     history: [],
@@ -104,12 +116,16 @@ export function normalizeScoreState(value: unknown, rules?: Parameters<typeof cr
       : null,
     history: Array.isArray(saved.history) ? saved.history : [],
     pointHistory: Array.isArray(saved.pointHistory) ? saved.pointHistory : [],
-    scoringMode: rules?.scoringMode ?? (hasPersistedRuleSet ? (saved.scoringMode === "advantage" ? "advantage" : "golden_point") : defaults.scoringMode),
+    scoringMode: rules?.scoringMode ?? (hasPersistedRuleSet && ["advantage", "golden_point", "first_to_points"].includes(saved.scoringMode ?? "") ? saved.scoringMode! : defaults.scoringMode),
     setsToWin: rules?.setsToWin ?? (hasPersistedRuleSet ? (saved.setsToWin === 1 ? 1 : 2) : defaults.setsToWin),
     targetGames: rules?.targetGames ?? (typeof saved.targetGames === "number" ? saved.targetGames : defaults.targetGames),
     tieBreakAt: rules && "tieBreakAt" in rules ? rules.tieBreakAt ?? null : saved.tieBreakAt !== undefined ? saved.tieBreakAt : defaults.tieBreakAt,
     tieBreakPoints: rules?.tieBreakPoints ?? (saved.tieBreakPoints === 10 ? 10 : defaults.tieBreakPoints),
     decidingMatchTieBreak: rules?.decidingMatchTieBreak ?? (typeof saved.decidingMatchTieBreak === "boolean" ? saved.decidingMatchTieBreak : defaults.decidingMatchTieBreak),
+    decidingMatchTieBreakPoints: rules?.decidingMatchTieBreakPoints ?? (typeof saved.decidingMatchTieBreakPoints === "number" ? saved.decidingMatchTieBreakPoints : defaults.decidingMatchTieBreakPoints),
+    gamePointTarget: rules?.gamePointTarget ?? (typeof saved.gamePointTarget === "number" ? saved.gamePointTarget : defaults.gamePointTarget),
+    gamePointWinByTwo: rules?.gamePointWinByTwo ?? (typeof saved.gamePointWinByTwo === "boolean" ? saved.gamePointWinByTwo : defaults.gamePointWinByTwo),
+    ruleConfigSource: saved.ruleConfigSource === "tournament" ? "tournament" : rules?.ruleConfigSource,
   };
   const setWinsA = normalized.sets.filter((set) => set.a > set.b).length;
   const setWinsB = normalized.sets.filter((set) => set.b > set.a).length;
@@ -178,7 +194,7 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
     if (totalTbPoints % 2 === 1) {
       serving = serving === "A" ? "B" : "A";
     }
-    const targetTieBreakPoints = isMatchTieBreak ? 10 : tieBreakPoints;
+    const targetTieBreakPoints = isMatchTieBreak ? state.decidingMatchTieBreakPoints ?? 10 : tieBreakPoints;
     if (pts[sideKey] >= targetTieBreakPoints && pts[sideKey] - pts[otherKey] >= 2) {
       if (isMatchTieBreak) {
         const matchTieBreakSet = { a: pts.a, b: pts.b, tieBreak: { a: pts.a, b: pts.b }, matchTieBreak: true };
@@ -215,7 +231,11 @@ function applyAwardPoint(state: MatchScoreState, side: TeamSide): MatchScoreStat
 
   // Standard Padel Game Scoring
   let gameWon = false;
-  if (state.scoringMode === "golden_point") {
+  if (state.scoringMode === "first_to_points") {
+    pts[sideKey] += 1;
+    gameWon = pts[sideKey] >= (state.gamePointTarget ?? 4)
+      && (!state.gamePointWinByTwo || pts[sideKey] - pts[otherKey] >= 2);
+  } else if (state.scoringMode === "golden_point") {
     if (pts[sideKey] >= 3) {
       gameWon = true;
     } else {
@@ -313,8 +333,13 @@ export function awardPoint(state: MatchScoreState, side: TeamSide): MatchScoreSt
   } else {
     const pointA = state.currentGamePoints.a + (side === "A" && !wonGame ? 1 : 0);
     const pointB = state.currentGamePoints.b + (side === "B" && !wonGame ? 1 : 0);
-    pointsA = wonGame && side === "A" ? pointLabel(state.currentGamePoints.a) : pointLabel(pointA);
-    pointsB = wonGame && side === "B" ? pointLabel(state.currentGamePoints.b) : pointLabel(pointB);
+    if (state.scoringMode === "first_to_points") {
+      pointsA = String(state.currentGamePoints.a + (wonGame && side === "A" ? 1 : 0));
+      pointsB = String(state.currentGamePoints.b + (wonGame && side === "B" ? 1 : 0));
+    } else {
+      pointsA = wonGame && side === "A" ? pointLabel(state.currentGamePoints.a) : pointLabel(pointA);
+      pointsB = wonGame && side === "B" ? pointLabel(state.currentGamePoints.b) : pointLabel(pointB);
+    }
   }
 
   return {
@@ -398,6 +423,15 @@ export function formatPointDisplay(state: MatchScoreState): { a: string; b: stri
   }
   const a = state.currentGamePoints.a;
   const b = state.currentGamePoints.b;
+  if (state.scoringMode === "first_to_points") {
+    const isTargetPoint = Math.max(a, b) >= (state.gamePointTarget ?? 4)
+      && Math.abs(a - b) === 1;
+    return {
+      a: String(a),
+      b: String(b),
+      label: isTargetPoint ? `Game point · first to ${state.gamePointTarget}${state.gamePointWinByTwo ? ", win by 2" : ""}` : `First to ${state.gamePointTarget}`,
+    };
+  }
   const labelA = a >= 4 ? "AD" : POINT_LABELS[a] ?? "40";
   const labelB = b >= 4 ? "AD" : POINT_LABELS[b] ?? "40";
   let label = "In Play";

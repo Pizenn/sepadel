@@ -6,7 +6,7 @@ import { requireActiveSession } from "@/lib/auth/authorization";
 import { isTournamentId } from "@/lib/auth/tournaments";
 import { createClient } from "@/lib/supabase/server";
 import { addDemoAuditLog, getDemoStore } from "@/lib/demo/store";
-import { getCategoryScoringRules, TOURNAMENT_CATEGORIES, groupNames } from "@/lib/padel/categories";
+import { applyScoringRuleOverrides, getCategoryScoringRules, isScoringRulesTableUnavailable, TOURNAMENT_CATEGORIES, groupNames } from "@/lib/padel/categories";
 import { createInitialScoreState } from "@/lib/padel/scoring";
 import { prepareOopCsv, validateOopSchedule } from "@/lib/oop/csv";
 
@@ -185,7 +185,8 @@ export async function generateOopMatchesAction(_previousState: ActionFeedback, f
     }
     const matchRows = preview.matches.map((match) => {
       const court = courtByNumber.get(match.courtNumber)!;
-      const rules = getCategoryScoringRules(match.category, "group");
+      const savedConfig = store.scoringRules?.[tournamentId]?.[`${match.category}::group`] ?? null;
+      const rules = savedConfig ? applyScoringRuleOverrides(match.category, "group", savedConfig) : getCategoryScoringRules(match.category, "group");
       return {
         id: crypto.randomUUID(), tournament_id: tournamentId, round_name: "Group Stage", match_number: match.matchNumber,
         category: match.category, group_name: match.groupName, stage: "group", status: "scheduled",
@@ -193,7 +194,7 @@ export async function generateOopMatchesAction(_previousState: ActionFeedback, f
         scheduled_at: timeToIso(match.date, match.timeInstruction),
         team_a_name: store.teams.find((team) => team.id === teamIdByKey.get(match.teamA.key))!.team_name,
         team_b_name: store.teams.find((team) => team.id === teamIdByKey.get(match.teamB.key))!.team_name,
-        winner_team: null, score: createInitialScoreState({ ...rules }),
+        winner_team: null, score: createInitialScoreState({ ...rules, ...(savedConfig ? { ruleConfigSource: "tournament" as const } : {}) }),
         timing: { startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null },
       };
     });
@@ -203,12 +204,13 @@ export async function generateOopMatchesAction(_previousState: ActionFeedback, f
     const supabase = access.supabase;
     const categoryIds = [...new Set(preview.matches.map((match) => match.category))];
     const courtNumbers = [...new Set(preview.matches.map((match) => match.courtNumber))];
-    const [{ data: teams, error: teamsError }, { data: courts, error: courtsError }] = await Promise.all([
+    const [{ data: teams, error: teamsError }, { data: courts, error: courtsError }, { data: scoringRule, error: scoringRuleError }] = await Promise.all([
       supabase.from("teams").select("id, team_name, category, group_name, player_a:players!teams_player_a_id_fkey(full_name), player_b:players!teams_player_b_id_fkey(full_name)").eq("tournament_id", tournamentId).in("category", categoryIds),
       supabase.from("courts").select("id, court_number, court_name, assigned_referee, is_active").eq("tournament_id", tournamentId).in("court_number", courtNumbers),
+      supabase.from("tournament_scoring_rules").select("category, config").eq("tournament_id", tournamentId).in("category", categoryIds).eq("stage", "group"),
     ]);
-    if (teamsError || courtsError) {
-      const error = teamsError ?? courtsError;
+    if (teamsError || courtsError || (scoringRuleError && !isScoringRulesTableUnavailable(scoringRuleError))) {
+      const error = teamsError ?? courtsError ?? scoringRuleError;
       if (error?.code === "42703" || error?.code === "PGRST204") return { error: "Kolom kategori/grup belum tersedia. Terapkan migrasi kategori dan penugasan match terlebih dahulu." };
       return { error: `Data peserta/court tidak bisa dimuat (${error?.message ?? "kesalahan database"}).` };
     }
@@ -241,9 +243,11 @@ export async function generateOopMatchesAction(_previousState: ActionFeedback, f
     });
     if (occupied) return { error: `Urutan ${occupied.courtOrder} di Court ${occupied.courtNumber} sudah dipakai match lain. Kosongkan urutan tersebut sebelum generate.` };
 
+    const savedConfigByCategory = new Map((scoringRule ?? []).map((item) => [String(item.category), item.config]));
     const rows = preview.matches.map((match) => {
       const court = courtByNumber.get(match.courtNumber)!;
-      const rules = getCategoryScoringRules(match.category, "group");
+      const savedConfig = savedConfigByCategory.get(match.category) ?? null;
+      const rules = savedConfig ? applyScoringRuleOverrides(match.category, "group", savedConfig) : getCategoryScoringRules(match.category, "group");
       return {
         tournament_id: tournamentId, round_name: "Group Stage", match_number: match.matchNumber,
         status: "scheduled", court_id: court.id, assigned_referee_id: court.assigned_referee,
@@ -251,7 +255,7 @@ export async function generateOopMatchesAction(_previousState: ActionFeedback, f
         category: match.category, stage: "group", group_name: match.groupName,
         team_a: teamIdByKey.get(match.teamA.key), team_b: teamIdByKey.get(match.teamB.key),
         scoring_mode: rules.scoringMode, sets_to_win: rules.setsToWin, tiebreak_points: rules.tieBreakPoints,
-        score_state: createInitialScoreState({ ...rules }), created_by: access.profile.id,
+        score_state: createInitialScoreState({ ...rules, ...(savedConfig ? { ruleConfigSource: "tournament" as const } : {}) }), created_by: access.profile.id,
       };
     });
     const { error } = await supabase.from("matches").insert(rows);

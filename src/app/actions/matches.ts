@@ -15,10 +15,9 @@ import {
   setWalkoverOrRetirement,
   undoLastPoint,
   type MatchScoreState,
-  type ScoringMode,
 } from "@/lib/padel/scoring";
 import type { ActionFeedback } from "@/app/actions/tournaments";
-import { getCategoryScoringRules, matchStageFromRound } from "@/lib/padel/categories";
+import { applyScoringRuleOverrides, getCategoryScoringRules, isScoringRulesTableUnavailable, matchStageFromRound, normalizeMatchScoreState, type MatchStage, type ScoringRuleSettings } from "@/lib/padel/categories";
 import { TOURNAMENT_CATEGORIES, groupNames } from "@/lib/padel/categories";
 import { calculateStandings } from "@/lib/padel/scoring";
 
@@ -35,6 +34,127 @@ function isUnplayedScore(score: ReturnType<typeof normalizeScoreState>) {
     && score.currentSetGames.a === 0 && score.currentSetGames.b === 0
     && score.currentGamePoints.a === 0 && score.currentGamePoints.b === 0
     && score.pointHistory.length === 0;
+}
+
+function scoringRuleKey(category: string | null | undefined, stage: MatchStage) {
+  return `${category ?? "__uncategorized__"}::${stage}`;
+}
+
+async function readTournamentScoringRule(supabase: Awaited<ReturnType<typeof createClient>>, tournamentId: string, category: string | null | undefined, stage: MatchStage) {
+  if (!category) return null;
+  const { data, error } = await supabase.from("tournament_scoring_rules").select("config")
+    .eq("tournament_id", tournamentId).eq("category", category).eq("stage", stage).maybeSingle();
+  if (error) {
+    console.error("Read tournament scoring rule failed:", error.code, error.message);
+    return null;
+  }
+  return data?.config ?? null;
+}
+
+function tournamentRuleConfig(rules: ScoringRuleSettings) {
+  return {
+    scoringMode: rules.scoringMode,
+    setsToWin: rules.setsToWin,
+    targetGames: rules.targetGames,
+    tieBreakAt: rules.tieBreakAt,
+    tieBreakPoints: rules.tieBreakPoints,
+    decidingMatchTieBreak: rules.decidingMatchTieBreak,
+    decidingMatchTieBreakPoints: rules.decidingMatchTieBreakPoints,
+    gamePointTarget: rules.gamePointTarget,
+    gamePointWinByTwo: rules.gamePointWinByTwo,
+  };
+}
+
+export async function saveTournamentScoringRuleAction(_previousState: ActionFeedback, formData: FormData): Promise<ActionFeedback> {
+  const { profile, isDemo } = await requireActiveSession();
+  if (!canScheduleRole(profile.role)) return { error: "Hanya operator turnamen yang dapat mengubah aturan skor." };
+  const tournamentId = String(formData.get("tournament_id") ?? "");
+  const category = String(formData.get("category") ?? "");
+  const stage = String(formData.get("stage") ?? "") as MatchStage;
+  const validStage: MatchStage[] = ["group", "round_of_16", "quarterfinal", "semifinal", "final", "third_place"];
+  if (!isTournamentId(tournamentId) || !TOURNAMENT_CATEGORIES.some((item) => item.id === category) || !validStage.includes(stage)) {
+    return { error: "Pilih turnamen, kategori, dan babak yang valid." };
+  }
+  const tieBreakEnabled = formData.get("tie_break_enabled") === "on";
+  const superTieBreakEnabled = formData.get("super_tie_break_enabled") === "on";
+  const rawConfig = {
+    scoringMode: String(formData.get("scoring_mode") ?? "golden_point"),
+    setsToWin: Number(formData.get("sets_to_win")),
+    targetGames: Number(formData.get("target_games")),
+    tieBreakAt: tieBreakEnabled ? Number(formData.get("tie_break_at")) : null,
+    tieBreakPoints: Number(formData.get("tie_break_points")),
+    decidingMatchTieBreak: superTieBreakEnabled,
+    decidingMatchTieBreakPoints: Number(formData.get("super_tie_break_points")),
+    gamePointTarget: Number(formData.get("game_point_target")),
+    gamePointWinByTwo: formData.get("game_point_win_by_two") === "on",
+  };
+  if (rawConfig.scoringMode !== "golden_point" && rawConfig.scoringMode !== "advantage" && rawConfig.scoringMode !== "first_to_points") return { error: "Pilih mode poin yang valid." };
+  if (![1, 2].includes(rawConfig.setsToWin) || !Number.isInteger(rawConfig.targetGames) || rawConfig.targetGames < 1 || rawConfig.targetGames > 20
+    || (tieBreakEnabled && (typeof rawConfig.tieBreakAt !== "number" || !Number.isInteger(rawConfig.tieBreakAt) || rawConfig.tieBreakAt < 1 || rawConfig.tieBreakAt > 20))
+    || !Number.isInteger(rawConfig.tieBreakPoints) || rawConfig.tieBreakPoints < 1 || rawConfig.tieBreakPoints > 50
+    || !Number.isInteger(rawConfig.gamePointTarget) || rawConfig.gamePointTarget < 1 || rawConfig.gamePointTarget > 50
+    || (superTieBreakEnabled && (!Number.isInteger(rawConfig.decidingMatchTieBreakPoints) || rawConfig.decidingMatchTieBreakPoints < 1 || rawConfig.decidingMatchTieBreakPoints > 100))) {
+    return { error: "Periksa target game dan poin tie-break (nilai harus berupa angka yang valid)." };
+  }
+  const config = tournamentRuleConfig(applyScoringRuleOverrides(category, stage, rawConfig));
+  const key = scoringRuleKey(category, stage);
+
+  if (isDemo) {
+    const store = getDemoStore();
+    if (profile.role !== "super_admin" && !store.tournamentUsers.some((item) => item.tournament_id === tournamentId && item.user_id === profile.id && item.role === profile.role)) {
+      return { error: "Anda tidak memiliki akses pada turnamen ini." };
+    }
+    store.scoringRules ??= {};
+    store.scoringRules[tournamentId] ??= {};
+    store.scoringRules[tournamentId][key] = config;
+    for (const match of store.matches) {
+      if (match.tournament_id !== tournamentId || match.status !== "scheduled"
+        || (match.category ?? "__uncategorized__") !== category || matchStageFromRound(match.stage ?? match.round_name) !== stage
+        || !isUnplayedScore(match.score)) continue;
+      const score = normalizeScoreState(match.score, config);
+      match.score = { ...score, ...config, ruleConfigSource: "tournament" };
+    }
+  } else {
+    const access = await getTournamentAccess(tournamentId);
+    if (access.profile.id !== profile.id || !canScheduleRole(access.profile.role)) return { error: "Anda tidak memiliki izin mengatur skor turnamen ini." };
+    const supabase = await createClient();
+    const { error } = await supabase.from("tournament_scoring_rules").upsert({
+      tournament_id: tournamentId,
+      category,
+      stage,
+      config,
+      updated_by: profile.id,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "tournament_id,category,stage" });
+    if (error) {
+      console.error("Save tournament scoring rule failed:", error.code, error.message);
+      return { error: "Aturan skor gagal disimpan. Pastikan migrasi tournament_scoring_rules sudah diterapkan." };
+    }
+    const { data: matches, error: matchesError } = await supabase.from("matches")
+      .select("id, round_name, stage, score_state")
+      .eq("tournament_id", tournamentId).eq("status", "scheduled").eq("category", category);
+    if (matchesError) return { error: "Aturan tersimpan, tetapi jadwal match belum berhasil diperbarui." };
+    const updates = (matches ?? []).filter((match) => matchStageFromRound(match.stage ?? match.round_name) === stage)
+      .map(async (match) => {
+        const current = normalizeScoreState(match.score_state, config);
+        if (!isUnplayedScore(current)) return { error: null };
+        const score_state = { ...current, ...config, ruleConfigSource: "tournament" as const };
+        const result = await supabase.from("matches").update({
+          score_state,
+          scoring_mode: config.scoringMode,
+          sets_to_win: config.setsToWin,
+          tiebreak_points: config.tieBreakPoints,
+        }).eq("id", match.id).eq("tournament_id", tournamentId);
+        return { error: result.error };
+      });
+    const results = await Promise.all(updates);
+    if (results.some((result) => result.error)) return { error: "Aturan tersimpan, tetapi sebagian jadwal belum berhasil diperbarui." };
+  }
+  revalidatePath(`/tournaments/${tournamentId}/matches`);
+  revalidatePath(`/tournaments/${tournamentId}/standings-bracket`);
+  revalidatePath("/scoring");
+  revalidatePath("/live-display");
+  return { success: "Aturan skor disimpan dan diterapkan ke match terjadwal yang belum dimainkan.", savedAt: Date.now() };
 }
 
 export async function createMatchAction(
@@ -66,9 +186,8 @@ export async function createMatchAction(
   const scheduledAt = scheduledAtBase && Number.isFinite(timezoneOffsetMinutes)
     ? new Date(scheduledAtBase.getTime() + timezoneOffsetMinutes * 60_000)
     : null;
-  const rules = getCategoryScoringRules(matchCategory, matchStageFromRound(roundName));
-  const scoringMode: ScoringMode = rules.scoringMode;
-  const setsToWin: 1 | 2 = rules.setsToWin;
+  let rules: ScoringRuleSettings = getCategoryScoringRules(matchCategory, matchStageFromRound(roundName));
+  let ruleConfigSource: "tournament" | undefined;
   // A manually created fixture is only saved to the schedule. It becomes
   // visible on the videotron through the separate display action afterwards.
   const status = "scheduled" as const;
@@ -87,6 +206,11 @@ export async function createMatchAction(
   }
   if (isDemo) {
     const store = getDemoStore();
+    const savedRule = store.scoringRules[tournamentId]?.[scoringRuleKey(matchCategory, matchStageFromRound(roundName))];
+    if (savedRule) {
+      rules = applyScoringRuleOverrides(matchCategory, matchStageFromRound(roundName), savedRule);
+      ruleConfigSource = "tournament";
+    }
     if (profile.role !== "super_admin") {
       const hasMembership = store.tournamentUsers.some(
         (m) => m.tournament_id === tournamentId && m.user_id === profile.id && m.role === profile.role,
@@ -145,7 +269,7 @@ export async function createMatchAction(
       team_a_name: selectedTeamA.team_name,
       team_b_name: selectedTeamB.team_name,
       winner_team: null,
-      score: createInitialScoreState({ ...rules }),
+      score: createInitialScoreState({ ...rules, ruleConfigSource }),
       timing: {
         startedAtMs: null,
         accumulatedMs: 0,
@@ -167,6 +291,11 @@ export async function createMatchAction(
   }
 
   const supabase = await createClient();
+  const savedRule = await readTournamentScoringRule(supabase, tournamentId, matchCategory, matchStageFromRound(roundName));
+  if (savedRule) {
+    rules = applyScoringRuleOverrides(matchCategory, matchStageFromRound(roundName), savedRule);
+    ruleConfigSource = "tournament";
+  }
   if (!teamAId || !teamBId || teamAId === teamBId) return { error: "Pilih dua tim yang berbeda." };
   const [teamsResult, courtResult, refereeProfileResult, refereeMembershipResult, duplicateNumberResult, duplicateCourtOrderResult] = await Promise.all([
     supabase.from("teams").select("id, category, group_name, player_a_id, player_b_id").eq("tournament_id", tournamentId).in("id", [teamAId, teamBId]),
@@ -211,9 +340,10 @@ export async function createMatchAction(
     team_a: teamAId,
     team_b: teamBId,
     scheduled_at: scheduledAt.toISOString(),
-    scoring_mode: scoringMode,
-    sets_to_win: setsToWin,
-    score_state: createInitialScoreState({ ...rules }),
+    scoring_mode: rules.scoringMode,
+    sets_to_win: rules.setsToWin,
+    tiebreak_points: rules.tieBreakPoints,
+    score_state: createInitialScoreState({ ...rules, ruleConfigSource }),
     created_by: profile.id,
   });
 
@@ -282,7 +412,7 @@ export async function updateMatchScoreAction(formData: FormData) {
     if (!match) return;
     // Always score against the authoritative category/stage rules, including
     // matches created before the current rules were standardized.
-    match.score = normalizeScoreState(match.score, getCategoryScoringRules(match.category ?? null, matchStageFromRound(match.round_name)));
+    match.score = normalizeMatchScoreState(match.score, match.category ?? null, match.round_name);
     if (op === "start_live" && profile.role !== "referee") return;
     if (op === "skip_group_match") {
       if (match.stage !== "group" || !["scheduled", "live", "paused"].includes(match.status) || !isUnplayedScore(match.score)) return;
@@ -510,8 +640,7 @@ export async function updateMatchScoreAction(formData: FormData) {
     }
   }
 
-  const matchRules = getCategoryScoringRules(match.category ?? match.bracket_category, matchStageFromRound(match.round_name));
-  const score = normalizeScoreState(match.score_state, matchRules);
+  const score = normalizeMatchScoreState(match.score_state, match.category ?? match.bracket_category, match.round_name);
   if (op === "skip_group_match") {
     if (match.stage !== "group" || !["scheduled", "live", "paused"].includes(match.status) || !isUnplayedScore(score)) return;
     const { data: skipped, error } = await supabase.from("matches").update({
@@ -763,7 +892,7 @@ export async function updateGroupStageResultAction(formData: FormData): Promise<
   if (error || !match || match.stage !== "group") {
     return { ok: false, message: "Pertandingan group stage tidak dapat dimuat untuk dikoreksi." };
   }
-  const currentScore = normalizeScoreState(match.score_state, getCategoryScoringRules(match.category, "group"));
+  const currentScore = normalizeMatchScoreState(match.score_state, match.category, "group");
   if (match.status === "cancelled" && !currentScore.manualSkipped) {
     return { ok: false, message: "Pertandingan yang dibatalkan tidak dapat dikoreksi melalui standings." };
   }
@@ -927,10 +1056,8 @@ export async function resetKnockoutSimulationAction(formData: FormData) {
       if (!isBye) {
         match.status = "scheduled";
         match.winner_team = null;
-        match.score = createInitialScoreState({
-          ...getCategoryScoringRules(match.category ?? null, matchStageFromRound(match.round_name)),
-          serving: match.score.serving,
-        });
+        const currentScore = normalizeMatchScoreState(match.score, match.category ?? null, match.round_name);
+        match.score = createInitialScoreState({ ...currentScore, serving: currentScore.serving });
         match.timing = { startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null };
         match.referee_id_at_start = null;
         match.referee_name_at_start = null;
@@ -984,12 +1111,12 @@ export async function resetKnockoutSimulationAction(formData: FormData) {
         warmup_started_at: null,
         warmup_ends_at: null,
       };
-      const rules = getCategoryScoringRules(match.bracket_category ?? match.category, matchStageFromRound(match.round_name));
+      const currentScore = normalizeMatchScoreState(match.score_state, match.bracket_category ?? match.category, match.round_name);
       if (!isBye) {
-        update.score_state = createInitialScoreState({ ...rules, serving: "A" });
-        update.scoring_mode = rules.scoringMode;
-        update.sets_to_win = rules.setsToWin;
-        update.tiebreak_points = rules.tieBreakPoints;
+        update.score_state = createInitialScoreState({ ...currentScore, serving: "A" });
+        update.scoring_mode = currentScore.scoringMode;
+        update.sets_to_win = currentScore.setsToWin;
+        update.tiebreak_points = currentScore.tieBreakPoints;
       }
       if (round > 0) {
         update.team_a = null;
@@ -1058,11 +1185,8 @@ export async function resetMatchesSimulationAction(formData: FormData) {
       if (isBye) continue;
       match.status = "scheduled";
       match.winner_team = null;
-      const rules = getCategoryScoringRules(match.category ?? null, matchStageFromRound(match.round_name));
-      match.score = createInitialScoreState({
-        ...rules,
-        serving: "A",
-      });
+      const currentScore = normalizeMatchScoreState(match.score, match.category ?? null, match.round_name);
+      match.score = createInitialScoreState({ ...currentScore, serving: "A" });
       match.timing = { startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null };
       match.referee_id_at_start = null;
       match.referee_name_at_start = null;
@@ -1102,15 +1226,7 @@ export async function resetMatchesSimulationAction(formData: FormData) {
       const isBye = bracketIndex !== null && byeWinners.has(String(match.id));
       if (isBye) return { error: null };
       const category = String(match.bracket_category ?? match.category ?? "");
-      const rules = getCategoryScoringRules(category, matchStageFromRound(match.round_name));
-      const current = normalizeScoreState(match.score_state, {
-        scoringMode: match.scoring_mode === "advantage" ? "advantage" : rules.scoringMode,
-        setsToWin: rules.setsToWin,
-        targetGames: rules.targetGames,
-        tieBreakAt: rules.tieBreakAt,
-        tieBreakPoints: rules.tieBreakPoints,
-        decidingMatchTieBreak: rules.decidingMatchTieBreak,
-      });
+      const current = normalizeMatchScoreState(match.score_state, category, match.round_name);
       const update: Record<string, unknown> = {
         status: "scheduled",
         winner_team: null,
@@ -1121,11 +1237,15 @@ export async function resetMatchesSimulationAction(formData: FormData) {
           tieBreakAt: current.tieBreakAt,
           tieBreakPoints: current.tieBreakPoints,
           decidingMatchTieBreak: current.decidingMatchTieBreak,
+          decidingMatchTieBreakPoints: current.decidingMatchTieBreakPoints,
+          gamePointTarget: current.gamePointTarget,
+          gamePointWinByTwo: current.gamePointWinByTwo,
+          ...(current.ruleConfigSource ? { ruleConfigSource: current.ruleConfigSource } : {}),
           serving: "A",
         }),
-        scoring_mode: rules.scoringMode,
-        sets_to_win: rules.setsToWin,
-        tiebreak_points: rules.tieBreakPoints,
+        scoring_mode: current.scoringMode,
+        sets_to_win: current.setsToWin,
+        tiebreak_points: current.tieBreakPoints,
         state_version: Number(match.state_version ?? 0) + 1,
         started_at: null,
         finished_at: null,
@@ -1358,13 +1478,14 @@ export async function generateGroupStageAction(_previousState: ActionFeedback, f
   if (![60, 90, 120].includes(interval)) return { error: "Pilih interval pertandingan yang tersedia." };
 
   const supabase = await createClient();
-  const [teamsResult, courtsResult, matchesResult] = await Promise.all([
+  const [teamsResult, courtsResult, matchesResult, savedRulesResult] = await Promise.all([
     supabase.from("teams").select("id, team_name, category, seed_number, group_name").eq("tournament_id", tournamentId).eq("category", category).in("id", participantIds).order("seed_number", { ascending: true, nullsFirst: true }).order("team_name"),
     supabase.from("courts").select("id, court_number, court_name, assigned_referee").eq("tournament_id", tournamentId).eq("is_active", true).not("assigned_referee", "is", null).order("court_number"),
     supabase.from("matches").select("id, status, court_id, court_order, scheduled_at, category, stage").eq("tournament_id", tournamentId),
+    supabase.from("tournament_scoring_rules").select("config").eq("tournament_id", tournamentId).eq("category", category).eq("stage", "group").maybeSingle(),
   ]);
   if (teamsResult.error || teamsResult.data?.length !== participantIds.length) return { error: "Peserta yang dipilih tidak ditemukan pada kategori/turnamen ini." };
-  if (courtsResult.error || matchesResult.error) return { error: "Data court atau jadwal existing gagal dibaca." };
+  if (courtsResult.error || matchesResult.error || (savedRulesResult.error && !isScoringRulesTableUnavailable(savedRulesResult.error))) return { error: "Data court atau jadwal gagal dibaca." };
   const refereeIds = [...new Set((courtsResult.data ?? []).map((court) => String(court.assigned_referee)))];
   const refereeResult = refereeIds.length ? await supabase.from("profiles").select("id, role, is_active, approval_status").in("id", refereeIds) : { data: [], error: null };
   if (refereeResult.error) return { error: "Status akun wasit tidak dapat diverifikasi." };
@@ -1410,6 +1531,8 @@ export async function generateGroupStageAction(_previousState: ActionFeedback, f
   }
   const courtOrders = new Map(courts.map((court) => [String(court.id), (matchesResult.data ?? []).filter((match) => match.court_id === court.id).reduce((max, match) => Math.max(max, Number(match.court_order ?? 0)), 0)]));
   const rows = fixtures.map((fixture, index) => {
+    const savedConfig = savedRulesResult.data?.config ?? null;
+    const rules = applyScoringRuleOverrides(category, "group", savedConfig);
     const courtIndex = index % courts.length;
     const court = courts[courtIndex];
     const wave = Math.floor(index / courts.length);
@@ -1432,9 +1555,10 @@ export async function generateGroupStageAction(_previousState: ActionFeedback, f
       scheduled_at: new Date(start).toISOString(),
       team_a: fixture.teamA,
       team_b: fixture.teamB,
-      scoring_mode: "golden_point",
-      sets_to_win: 1,
-      score_state: createInitialScoreState({ ...getCategoryScoringRules(category, "group") }),
+      scoring_mode: rules.scoringMode,
+      sets_to_win: rules.setsToWin,
+      tiebreak_points: rules.tieBreakPoints,
+      score_state: createInitialScoreState({ ...rules, ...(savedConfig ? { ruleConfigSource: "tournament" as const } : {}) }),
       timer_accumulated_ms: 0,
       created_by: profile.id,
     };
@@ -1592,7 +1716,7 @@ export async function generateKnockoutBracketAction(
     if (fromGroups) {
       const [groupTeamsResult, groupMatchesResult] = await Promise.all([
         supabase.from("teams").select("id, team_name, category, group_name").eq("tournament_id", tournamentId).eq("category", category).order("group_name").order("team_name"),
-        supabase.from("matches").select("id, group_name, status, winner_team, team_a, team_b, score_state, team_a_row:teams!matches_team_a_fkey(team_name), team_b_row:teams!matches_team_b_fkey(team_name)").eq("tournament_id", tournamentId).eq("category", category).eq("stage", "group").order("match_number"),
+        supabase.from("matches").select("id, group_name, status, winner_team, team_a, team_b, round_name, stage, score_state, team_a_row:teams!matches_team_a_fkey(team_name), team_b_row:teams!matches_team_b_fkey(team_name)").eq("tournament_id", tournamentId).eq("category", category).eq("stage", "group").order("match_number"),
       ]);
       if (groupTeamsResult.error || groupMatchesResult.error) return { error: "Klasemen group stage tidak dapat dibaca." };
       if ((groupTeamsResult.data ?? []).some((team) => !team.group_name)) {
@@ -1623,7 +1747,7 @@ export async function generateKnockoutBracketAction(
           team_a_name: oneTeam(match.team_a_row)?.team_name ?? null,
           team_b_name: oneTeam(match.team_b_row)?.team_name ?? null,
           winner_team: match.winner_team,
-          score: normalizeScoreState(match.score_state, getCategoryScoringRules(category, "group")),
+          score: normalizeMatchScoreState(match.score_state, category, match.stage ?? match.round_name),
         })));
         qualifiers.push(...standings.slice(0, 2).map((row) => ({ id: row.teamId, team_name: row.teamName, category })));
       }
@@ -1633,7 +1757,7 @@ export async function generateKnockoutBracketAction(
         const teams = groupedTeams.get(groupName) ?? [];
         const matches = (groupMatchesResult.data ?? []).filter((match) => match.group_name === groupName);
         const oneTeam = (value: unknown) => Array.isArray(value) ? (value[0] as { team_name?: string } | undefined) : value as { team_name?: string } | null;
-        return calculateStandings(teams.map((team) => ({ id: team.id, team_name: team.team_name, category: team.category })), matches.map((match) => ({ status: match.status, team_a_id: match.team_a, team_b_id: match.team_b, team_a_name: oneTeam(match.team_a_row)?.team_name ?? null, team_b_name: oneTeam(match.team_b_row)?.team_name ?? null, winner_team: match.winner_team, score: normalizeScoreState(match.score_state, getCategoryScoringRules(category, "group")) }))).slice(0, 2);
+        return calculateStandings(teams.map((team) => ({ id: team.id, team_name: team.team_name, category: team.category })), matches.map((match) => ({ status: match.status, team_a_id: match.team_a, team_b_id: match.team_b, team_a_name: oneTeam(match.team_a_row)?.team_name ?? null, team_b_name: oneTeam(match.team_b_row)?.team_name ?? null, winner_team: match.winner_team, score: normalizeMatchScoreState(match.score_state, category, match.stage ?? match.round_name) }))).slice(0, 2);
       });
       const crossSeeded: { id: string; team_name: string; category: string | null }[] = [];
       for (let index = 0; index < groupOrder.length; index += 2) {
@@ -1703,6 +1827,13 @@ export async function generateKnockoutBracketAction(
 
   const bracketSize = 2 ** Math.ceil(Math.log2(entrants.length));
   if (bracketSize > 128) return { error: "Bracket maksimal mendukung 128 peserta per kategori." };
+  let savedRuleConfigs: Record<string, unknown> = store?.scoringRules?.[tournamentId] ?? {};
+  if (supabase) {
+    const { data: rulesRows, error: rulesError } = await supabase.from("tournament_scoring_rules")
+      .select("category, stage, config").eq("tournament_id", tournamentId);
+    if (rulesError && !isScoringRulesTableUnavailable(rulesError)) return { error: "Pengaturan skor turnamen gagal dibaca." };
+    savedRuleConfigs = Object.fromEntries((rulesRows ?? []).map((row) => [scoringRuleKey(String(row.category), row.stage as MatchStage), row.config]));
+  }
   const startMatchNumber = existingMatches.reduce((max, match) => Math.max(max, match.match_number ?? 0), 0) + 1;
   const roundSizes: number[] = [];
   for (let count = bracketSize / 2; count >= 1; count /= 2) roundSizes.push(count);
@@ -1768,7 +1899,10 @@ export async function generateKnockoutBracketAction(
       const entryA = roundIndex === 0 ? seededSlots[slot * 2] : null;
       const entryB = roundIndex === 0 ? seededSlots[slot * 2 + 1] : null;
       const roundName = roundLabels(matchesInRound);
-      const matchRules = getCategoryScoringRules(category, matchStageFromRound(roundName));
+      const roundStage = matchStageFromRound(roundName);
+      const ruleKey = scoringRuleKey(category, roundStage);
+      const savedConfig = savedRuleConfigs[ruleKey] ?? null;
+      const matchRules = applyScoringRuleOverrides(category, roundStage, savedConfig);
       currentRound.push({
         id: roundIds[roundIndex][slot],
         tournament_id: tournamentId,
@@ -1780,7 +1914,7 @@ export async function generateKnockoutBracketAction(
         court_order: null,
         scheduled_at: null,
         winner_team: null,
-        score: createInitialScoreState({ ...matchRules }),
+        score: createInitialScoreState({ ...matchRules, ...(savedConfig ? { ruleConfigSource: "tournament" as const } : {}) }),
         timing: { startedAtMs: null, accumulatedMs: 0, isRunning: false, endedAtMs: null },
         bracket_round_index: roundIndex,
         bracket_slot_index: slot,
@@ -1816,7 +1950,9 @@ export async function generateKnockoutBracketAction(
       const winnerId = hasA ? match.team_a_id! : match.team_b_id!;
       match.status = "completed";
       match.winner_team = winnerName;
-      match.score = createInitialScoreState({ ...getCategoryScoringRules(category, matchStageFromRound(match.round_name)), winner: winnerSide, winReason: "walkover" });
+      const stage = matchStageFromRound(match.round_name);
+      const savedConfig = savedRuleConfigs[scoringRuleKey(category, stage)] ?? null;
+      match.score = createInitialScoreState({ ...applyScoringRuleOverrides(category, stage, savedConfig), ...(savedConfig ? { ruleConfigSource: "tournament" as const } : {}), winner: winnerSide, winReason: "walkover" });
       if (match.next_match_id && match.next_match_side) {
         const next = rounds[roundIndex + 1]?.find((item) => item.id === match.next_match_id);
         if (next) {

@@ -4,8 +4,8 @@ import { DEMO_ROLE_COOKIE, hasSupabaseConfig, isDemoModeEnabled, isValidAppRole 
 import { getDemoStore, type MatchTiming } from "@/lib/demo/store";
 import { buildBracketNodeMatches, type BracketNodeMatch } from "@/lib/padel/bracket";
 import { readLiveDisplayMatchIds, readLiveDisplayView } from "@/lib/live-display/display-selection";
-import { createInitialScoreState, formatPointDisplay, formatSetsSummary, normalizeScoreState, type MatchScoreState } from "@/lib/padel/scoring";
-import { getCategoryScoringRules, getMatchRuleConfig, matchStageFromRound } from "@/lib/padel/categories";
+import { createInitialScoreState, formatPointDisplay, formatSetsSummary, type MatchScoreState } from "@/lib/padel/scoring";
+import { getMatchRuleConfigForScore, normalizeMatchScoreState } from "@/lib/padel/categories";
 import { createClient } from "@/lib/supabase/server";
 
 export type LiveCourtCardData = {
@@ -110,7 +110,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
 
     const normalizedMatches = matches.map((match) => ({
       ...match,
-      score: normalizeScoreState(match.score, getCategoryScoringRules(match.category, matchStageFromRound(match.round_name))),
+      score: normalizeMatchScoreState(match.score, match.category, match.round_name),
     }));
     bracketMatches = buildBracketNodeMatches(normalizedMatches, courtMap, refereeByCourt);
 
@@ -151,8 +151,8 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
         };
       }
 
-      const rules = getMatchRuleConfig(liveMatch.category, matchStageFromRound(liveMatch.round_name));
-      const score = normalizeScoreState(liveMatch.score, rules);
+      const rules = getMatchRuleConfigForScore(liveMatch.score, liveMatch.category, liveMatch.round_name);
+      const score = normalizeMatchScoreState(liveMatch.score, liveMatch.category, liveMatch.round_name);
       const pts = formatPointDisplay(score);
       return {
         courtId: court.id,
@@ -279,7 +279,7 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
           scheduled_at: match.scheduled_at,
           referee_label: (match.referee_name_at_start && match.status !== "scheduled" ? match.referee_name_at_start : null)
             ?? (match.assigned_referee_id ? refereesById.get(match.assigned_referee_id) ?? null : null),
-          score: normalizeScoreState(match.score_state, getCategoryScoringRules(match.bracket_category ?? teamA?.category ?? teamB?.category, matchStageFromRound(match.round_name))),
+          score: normalizeMatchScoreState(match.score_state, match.bracket_category ?? teamA?.category ?? teamB?.category, match.round_name),
         };
       });
       const courtLabels = new Map(courtRows.map((court) => [court.id, court.court_name ?? `Court ${court.court_number}`]));
@@ -302,9 +302,9 @@ export async function getLiveDisplayPayload(requestedTournamentId?: string): Pro
           const teamA = match ? relatedTeam(match.team_a) : null;
           const teamB = match ? relatedTeam(match.team_b) : null;
           const category = match?.bracket_category ?? teamA?.category ?? teamB?.category ?? null;
-          const rules = match ? getMatchRuleConfig(category, matchStageFromRound(match.round_name)) : null;
+          const rules = match ? getMatchRuleConfigForScore(match.score_state, category, match.round_name) : null;
           const score = match && rules
-            ? normalizeScoreState(match.score_state, rules)
+            ? normalizeMatchScoreState(match.score_state, category, match.round_name)
             : createInitialScoreState();
           const point = formatPointDisplay(score);
           const isFinished = match?.status === "completed";

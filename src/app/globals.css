@@ -229,6 +229,14 @@
 .pro-score-notice h2{margin:10px 0;font-size:24px}.pro-score-notice p{margin:8px 0;color:#b6c2b5;font-size:13px}.pro-score-notice p b{color:#c7f36b}
 .pro-score-notice-close{position:absolute;top:10px;right:12px;width:32px;height:32px;border:1px solid #354135;border-radius:6px;background:#111713;color:#dbe5d7;font-size:20px;cursor:pointer}
 .pro-score-notice-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px;flex-wrap:wrap}
+.tournament-scoring-rules{margin:18px 0;padding:18px;border:1px solid #344032;border-radius:10px;background:linear-gradient(145deg,#141a16,#0f1311)}
+.tournament-scoring-rules>header{margin-bottom:14px}.tournament-scoring-rules h3{margin:5px 0;font-size:16px}.tournament-scoring-rules header p,.scoring-rule-footer p{margin:0;color:#97a399;font-size:11px;line-height:1.5}
+.scoring-rule-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.scoring-rule-grid>label{display:grid;align-content:start;gap:6px;color:#9da99e;font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase}
+.scoring-rule-grid select,.scoring-rule-input input{width:100%;min-height:38px;padding:8px 10px;border:1px solid #354137;border-radius:6px;background:#0d120f;color:#edf2eb;font-size:12px;letter-spacing:normal;text-transform:none}
+.scoring-rule-input{display:flex;align-items:center;gap:8px}.scoring-rule-input small{flex:none;color:#809083;font-size:9px;font-weight:600;letter-spacing:normal;text-transform:none}
+.scoring-rule-grid .scoring-rule-check{display:flex;align-items:center;gap:8px;min-height:38px;padding:8px 10px;border:1px solid #354137;border-radius:6px;background:#111713;color:#d9e4d5;font-size:10px;letter-spacing:normal;text-transform:none}
+.scoring-rule-check input{width:16px;height:16px;accent-color:var(--lime)}.scoring-rule-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:14px;flex-wrap:wrap}.scoring-rule-footer p{max-width:620px}.scoring-rule-footer button{flex:none}
 .pro-start-banner{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:8px;background:#1a2417;border:1px solid #496633}
 .pro-start-banner b{display:block;font-size:12px;color:var(--lime)}
 .pro-start-banner p{margin:4px 0 0;font-size:10px;color:#abb7aa}
