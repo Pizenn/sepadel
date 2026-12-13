@@ -77,8 +77,12 @@ export function getMatchRuleConfig(category: string | null | undefined, stage: M
   };
 
   if (lowerBronze) {
-    rules.targetGames = canonicalStage === "group" || canonicalStage === "round_of_16" || canonicalStage === "quarterfinal" || canonicalStage === "third_place" ? 4 : canonicalStage === "semifinal" ? 5 : 6;
-    rules.tieBreakAt = canonicalStage === "final" ? 6 : null;
+    rules.targetGames = canonicalStage === "group" || canonicalStage === "third_place"
+      ? 4
+      : canonicalStage === "round_of_16" || canonicalStage === "quarterfinal"
+        ? 5
+        : 6;
+    rules.tieBreakAt = canonicalStage === "final" || canonicalStage === "semifinal" ? 6 : null;
   } else if (mixtaMens || mixtaWomens) {
     if (canonicalStage === "final" && mixtaMens) {
       rules.setsToWin = 2;
