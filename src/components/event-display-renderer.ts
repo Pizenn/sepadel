@@ -14,11 +14,10 @@ function compactDisplayName(name: string | null | undefined) {
     .map((person) => {
       const words = person.trim().split(/\s+/).filter(Boolean);
       const first = words[0] ?? "";
-      // Keep a second word when the first is an initial/abbreviation (e.g. "M Harits" or "R. Pratama").
-      const hasInitial = words.some((word) => /^[\p{L}](?:\.)?$/u.test(word)
-        || /^[\p{L}]{1,3}\.$/u.test(word)
-        || /^(?:[\p{L}]\.){2,3}$/u.test(word));
-      return words.length > 1 && hasInitial ? words.slice(0, 2).join(" ") : first;
+      // Only a one-letter first name keeps the following word; initials later
+      // in the name (for example "Apdimas Akbar F") must not affect display.
+      const startsWithInitial = /^[\p{L}]\.?$/u.test(first);
+      return words.length > 1 && startsWithInitial ? words.slice(0, 2).join(" ") : first;
     })
     .join(" / ");
 }
